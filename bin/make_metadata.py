@@ -3,7 +3,7 @@ import argparse
 import sys
 import re
 from pathlib import Path
-from collections import Counter, defaultdict
+from metadata_io import canonical_trait, read_trait_table, require_binary, write_metadata
 
 UNCOMPRESSED_FACTOR = 3.0
 
@@ -64,8 +64,7 @@ def iter_fastq_files(base_dirs):
     for d in base_dirs:
         dpath = Path(d)
         if not dpath.is_dir():
-            print(f"Warning: {dpath} is not a directory, skipping", file=sys.stderr)
-            continue
+            raise ValueError(f"Read directory does not exist: {dpath}")
         for pattern in patterns:
             for f in dpath.glob(pattern):
                 rf = f.resolve()
@@ -75,187 +74,29 @@ def iter_fastq_files(base_dirs):
                 yield rf
 
 def guess_sample_id(filename: str, known_ids) -> str:
-    """
-    Try to infer sample_id from filename using known IDs from trait file.
-    Prefer exact substring matches (case-insensitive) over fallback split-on-underscore.
-    """
-    base = Path(filename).name
-    stem = re.sub(r"\.(fastq|fq)(\.gz)?$", "", base, flags=re.IGNORECASE)
-    stem_lower = stem.lower()
-    matches = []
-    for kid in known_ids:
-        kid_lower = kid.lower()
-        if kid_lower in stem_lower:
-            matches.append(kid)
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        chosen = max(matches, key=len)
-        print(f"Warning: multiple sample_id matches in {base}: {matches} ; choosing {chosen}", file=sys.stderr)
-        return chosen
-    return base.split("_", 1)[0]
+    """Match complete IDs at filename boundaries; reject ambiguous assignments."""
+    stem = re.sub(r"\.(fastq|fq)(\.gz)?$", "", Path(filename).name, flags=re.IGNORECASE)
+    matches = [sid for sid in known_ids if re.search(
+        r"(?<![A-Za-z0-9])" + re.escape(sid) + r"(?![A-Za-z0-9])", stem, re.IGNORECASE)]
+    if len(matches) != 1:
+        raise ValueError(f"Read filename {filename!r}: expected one sample ID, matched {matches}")
+    return matches[0]
 
 def sample_sort_key(sample_id: str):
-    m = re.match(r"^[A-Za-z]*([0-9]+)$", sample_id)
-    if m:
-        try:
-            return int(m.group(1))
-        except ValueError:
-            return sample_id
-    return sample_id
-
-def clean_trait(raw: str) -> str:
-    s = raw.strip().lower()
-    s = re.sub(r"[^a-z0-9äöüß]", "", s)
-    return s
-
-def levenshtein(a: str, b: str) -> int:
-    if a == b:
-        return 0
-    la, lb = len(a), len(b)
-    if la == 0:
-        return lb
-    if lb == 0:
-        return la
-    prev_row = list(range(lb + 1))
-    for i in range(1, la + 1):
-        cur_row = [i] + [0] * lb
-        for j in range(1, lb + 1):
-            cost = 0 if a[i - 1] == b[j - 1] else 1
-            cur_row[j] = min(
-                prev_row[j] + 1,
-                cur_row[j - 1] + 1,
-                prev_row[j - 1] + cost,
-            )
-        prev_row = cur_row
-    return prev_row[-1]
-
-def normalize_sex_label(raw: str) -> str | None:
-    t = raw.strip().lower()
-    t_letters = re.sub(r"[^a-zäöüß]", "", t)
-    male_vals = {"m", "male", "mann", "maennlich", "männlich"}
-    female_vals = {"f", "female", "frau", "weiblich"}
-    if t_letters in male_vals:
-        return "male"
-    if t_letters in female_vals:
-        return "female"
-    if levenshtein(t_letters, "male") <= 1 or levenshtein(t_letters, "mann") <= 1:
-        return "male"
-    if levenshtein(t_letters, "female") <= 1 or levenshtein(t_letters, "weiblich") <= 2:
-        return "female"
-    return None
+    match = re.fullmatch(r"[A-Za-z]*([0-9]+)", sample_id)
+    return (0, int(match.group(1)), sample_id) if match else (1, 0, sample_id)
 
 def build_trait_mapping(pairs):
-    raw_traits = [tr for _, tr in pairs if tr.strip()]
-    if not raw_traits:
-        return {}
+    mapping = {trait: canonical_trait(trait) for _, trait in pairs}
+    require_binary(mapping)
+    return mapping
 
-    base_to_raw_counts = defaultdict(Counter)
-    for _, tr in pairs:
-        base = clean_trait(tr)
-        if not base:
-            base = tr.strip().lower()
-        base_to_raw_counts[base][tr] += 1
-
-    def base_sex(base: str) -> str | None:
-        for raw in base_to_raw_counts[base].keys():
-            return normalize_sex_label(raw)
-        return None
-
-    bases = list(base_to_raw_counts.keys())
-    clusters = []
-
-    for base in bases:
-        placed = False
-        sex_base = base_sex(base)
-        for cluster in clusters:
-            rep = cluster[0]
-            sex_rep = base_sex(rep)
-
-            if sex_base is not None and sex_rep is not None and sex_base != sex_rep:
-                continue
-
-            # Distinct categorical values (e.g. 0/1 or A/B) are not typos.
-            if base == rep or (sex_base is not None and sex_base == sex_rep):
-                cluster.append(base)
-                placed = True
-                break
-        if not placed:
-            clusters.append([base])
-
-    raw_to_canonical = {}
-    canonical_labels = []
-
-    for cluster in clusters:
-        combined = Counter()
-        for base in cluster:
-            combined.update(base_to_raw_counts[base])
-        canonical_raw, _ = combined.most_common(1)[0]
-        sex_norm = normalize_sex_label(canonical_raw)
-        if sex_norm is not None:
-            canonical = sex_norm
-        else:
-            canonical = canonical_raw.strip()
-        canonical_labels.append(canonical)
-        for base in cluster:
-            for raw in base_to_raw_counts[base].keys():
-                raw_to_canonical[raw] = canonical
-
-    unique_labels = sorted(set(canonical_labels))
-    print(f"Detected {len(unique_labels)} trait value(s): {', '.join(unique_labels)}", file=sys.stderr)
-    if len(unique_labels) > 2:
-        print("Warning: more than two distinct trait values detected.", file=sys.stderr)
-    return raw_to_canonical
 
 def read_traits(path: Path):
-    if not path.is_file():
-        print(f"Error: trait file {path} not found", file=sys.stderr)
-        sys.exit(1)
-    pairs = []
-    splitter = re.compile(r"[,\t;'\-]+|\s+")
-    header_seen = False
-    sid_idx = 0
-    tr_idx = 1
-    allowed_headers = {"id", "sample", "sample_id", "sampleid"}
-    with path.open("r", encoding="utf-8") as fh:
-        for i, line in enumerate(fh):
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            parts = [p.strip() for p in splitter.split(line) if p.strip()]
-            if not parts:
-                continue
-            if not header_seen:
-                cleaned = [re.sub(r"[^a-z0-9]", "", p.lower()) for p in parts]
-                best_idx = None
-                best_dist = 3
-                for idx, c in enumerate(cleaned):
-                    for target in allowed_headers:
-                        dist = levenshtein(c, target)
-                        if dist < best_dist and dist <= 2:
-                            best_dist = dist
-                            best_idx = idx
-                if best_idx is not None:
-                    sid_idx = best_idx
-                    tr_idx = 0 if sid_idx != 0 else (1 if len(parts) > 1 else 0)
-                    header_seen = True
-                    continue
-                header_seen = True
-            if len(parts) < 2:
-                continue
-            if sid_idx >= len(parts) or tr_idx >= len(parts):
-                continue
-            sid = parts[sid_idx].strip()
-            trait_raw = parts[tr_idx].strip()
-            if not sid:
-                continue
-            pairs.append((sid, trait_raw))
-    raw_to_canonical = build_trait_mapping(pairs)
-    traits = {}
-    for sid, trait_raw in pairs:
-        traits[sid] = raw_to_canonical.get(trait_raw, trait_raw.strip())
-    print(f"Loaded {len(traits)} trait entries from {Path(path).name}", file=sys.stderr)
-    return traits
+    try:
+        return read_trait_table(path)
+    except (ValueError, OSError) as exc:
+        raise SystemExit(str(exc)) from exc
 
 def parse_excludes(raw_list):
     ids = set()
@@ -279,7 +120,6 @@ def main():
 
     rows = []
     sizes = {}
-    missing_trait_ids = set()
 
     fastq_files = list(iter_fastq_files(args.dirs))
     total_bytes = sum(f.stat().st_size for f in fastq_files)
@@ -291,9 +131,7 @@ def main():
         sample_id = guess_sample_id(f.name, known_ids)
         if sample_id in excluded_ids:
             continue
-        trait = traits.get(sample_id, "NA")
-        if trait == "NA":
-            missing_trait_ids.add(sample_id)
+        trait = traits[sample_id]
 
         size_bytes = f.stat().st_size
         is_gz = "".join(f.suffixes).endswith(".gz")
@@ -316,10 +154,8 @@ def main():
 
     rows.sort(key=lambda r: (sample_sort_key(r[1]), r[0]))
 
-    with out_path.open("w", encoding="utf-8") as out_f:
-        out_f.write("path\tsample_id\ttrait\n")
-        for path_str, sample_id, trait in rows:
-            out_f.write(f"{path_str}\t{sample_id}\t{trait}\n")
+    require_binary({sid: trait for _, sid, trait in rows})
+    write_metadata(out_path, rows)
 
     sizes_path = out_path.with_name(out_path.stem + "_sizes.tsv")
     with sizes_path.open("w", encoding="utf-8") as s_f:
@@ -344,9 +180,8 @@ def main():
 
     print(f"Metadata written to: {out_path.name} ({len(rows)} rows)", file=sys.stderr)
     print(f"Size summary written to: {sizes_path.name} ({len(sizes)} samples)", file=sys.stderr)
-    if missing_trait_ids:
-        miss_str = ", ".join(sorted(missing_trait_ids, key=sample_sort_key))
-        print(f"Warning: missing traits for sample IDs: {miss_str}", file=sys.stderr)
-
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError) as exc:
+        raise SystemExit(str(exc)) from exc

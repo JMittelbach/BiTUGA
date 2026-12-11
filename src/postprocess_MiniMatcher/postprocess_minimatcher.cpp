@@ -42,6 +42,7 @@ struct Options {
   int min_bridging_pairs = 2;
 
   bool full_gapless_long = false;
+  bool single_end = false;
 };
 
 static void die(const std::string &msg) {
@@ -87,7 +88,7 @@ static void parse_args(int argc, char **argv, Options &opt) {
         "[--long-min-bp INT] [--bridge-min-span INT] "
         "[--short-min-segment INT] [--medium-min-segment INT] "
         "[--long-min-segment INT] [--min-bridging-pairs INT] "
-        "[--full-gapless-long]");
+        "[--full-gapless-long] [--single-end]");
   }
 
   opt.unitigs_fa = argv[1];
@@ -127,6 +128,8 @@ static void parse_args(int argc, char **argv, Options &opt) {
       opt.long_min_segment = std::stoi(argv[++i]);
     } else if (a == "--min-bridging-pairs" && i + 1 < argc) {
       opt.min_bridging_pairs = std::stoi(argv[++i]);
+    } else if (a == "--single-end") {
+      opt.single_end = true;
     } else if (a == "--full-gapless-long") {
       opt.full_gapless_long = true;
     } else {
@@ -426,7 +429,7 @@ static bool has_paired_information(const UnitigSupport &data) {
 }
 
 static void read_matches_stream(std::istream &in,
-    std::unordered_map<std::string, UnitigSupport> &supports) {
+    std::unordered_map<std::string, UnitigSupport> &supports, bool single_end) {
   std::string line;
   while (std::getline(in, line)) {
     if (line.empty()) continue;
@@ -452,22 +455,24 @@ static void read_matches_stream(std::istream &in,
       carrier_id = trim(parts[3]);
     }
     std::string readinst_field;
-    if (parts.size() > 4) {
+    if (!single_end && parts.size() > 4) {
       readinst_field = trim(parts[4]);
     }
 
+    const std::size_t match_len_col = single_end ? 5 : 6;
+    const std::size_t seq_len_col = single_end ? 6 : 7;
     int read_match_len = length;
-    if (parts.size() > 6) {
+    if (parts.size() > match_len_col) {
       try {
-        read_match_len = std::stoi(parts[6]);
+        read_match_len = std::stoi(parts[match_len_col]);
       } catch (...) {
         read_match_len = length;
       }
     }
     int read_seq_len = read_match_len;
-    if (parts.size() > 7) {
+    if (parts.size() > seq_len_col) {
       try {
-        read_seq_len = std::stoi(parts[7]);
+        read_seq_len = std::stoi(parts[seq_len_col]);
       } catch (...) {
         read_seq_len = read_match_len;
       }
@@ -560,13 +565,13 @@ int main(int argc, char **argv) {
   supports.reserve(unitig_lengths.size());
 
   if (opt.matches_tsv == "-") {
-    read_matches_stream(std::cin, supports);
+    read_matches_stream(std::cin, supports, opt.single_end);
   } else {
     std::ifstream in(opt.matches_tsv);
     if (!in) {
       die("Cannot open matches TSV: " + opt.matches_tsv);
     }
-    read_matches_stream(in, supports);
+    read_matches_stream(in, supports, opt.single_end);
   }
 
   std::vector<KeySortEntry> keys = make_sorted_keys(supports);

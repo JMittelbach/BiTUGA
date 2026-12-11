@@ -10,7 +10,7 @@ Usage:
   bin/build_groups_1.sh \
     [--metadata <metadata.tsv>] \
     [--k 31] [--ci 2] [--cx 4294967295] [--cs 2] \
-    [--threads 8] [--mem-gb 8] \
+    [--threads 8] [--mem-gb 8] [--group-jobs 1|2] \
     [--outdir <base_dir>] \
     [--kmc-bin <dir>] \
     [--gz-est-ratio <float>]   # Schätzwert für Entpack-Faktor bei *.gz (Default 3.5)
@@ -24,6 +24,8 @@ THREADS=8; MEM_GB=6
 OUTDIR_BASE="${ROOT_DIR}"
 KMC_BIN="${BIN_DIR}"
 GZ_EST_RATIO="3.0"
+GROUP_JOBS=1
+WORKER_TRAIT=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -33,6 +35,8 @@ while [[ $# -gt 0 ]]; do
     --cx)       CX="$2"; shift 2;;
     --cs)       CS="$2"; shift 2;;
     --threads)  THREADS="$2"; shift 2;;
+    --group-jobs) GROUP_JOBS="$2"; shift 2;;
+    --worker-trait) WORKER_TRAIT="$2"; shift 2;;
     --mem-gb)   MEM_GB="$2"; shift 2;;
     --outdir)   OUTDIR_BASE="$2"; shift 2;;
     --kmc-bin)  KMC_BIN="$2"; shift 2;;
@@ -57,6 +61,12 @@ if (( MEM_GB < 1 || MEM_GB > 1024 )); then
   exit 1
 fi
 
+if ! [[ "${GROUP_JOBS}" =~ ^[12]$ && "${THREADS}" =~ ^[0-9]+$ ]] ||
+   (( THREADS < GROUP_JOBS || MEM_GB < GROUP_JOBS )); then
+  echo "[ERR] --group-jobs must be 1 or 2; threads and mem-gb must each be >= group-jobs" >&2
+  exit 1
+fi
+
 KMC="${KMC_BIN%/}/kmc"
 KMCT="${KMC_BIN%/}/kmc_tools"
 
@@ -70,7 +80,11 @@ LOGFILE="${LOGROOT}/build_pooled_kmc_files.log"
 [[ -f "${METADATA}" ]] || { echo "[ERR] metadata not found: ${METADATA}" >&2; usage; }
 mkdir -p "${RESULTS_DIR}" "${POOLED_DIR}" "${STATS_DIR}" "${LOGROOT}" "${TMPDIR}"
 
-: > "${LOGFILE}"
+if [[ -n "${WORKER_TRAIT}" ]]; then
+  LOGFILE="${LOGROOT}/build_pooled_kmc_files.${WORKER_TRAIT}.log"
+else
+  : > "${LOGFILE}"
+fi
 
 ts(){ date '+%Y-%m-%d %H:%M:%S'; }
 info(){ echo "[$(ts)] [INFO] $*"; }
@@ -82,6 +96,9 @@ need_file(){ [[ -x "$1" ]] || { err "required binary not found or not executable
 need_file "${KMC}"
 need_file "${KMCT}"
 
+SAMPLE_TRAIT_TSV="${TMPDIR}/sample_trait.tsv"
+SAMPLE_PATHS_DIR="${TMPDIR}/sample_paths"
+if [[ -z "${WORKER_TRAIT}" ]]; then
 info "Starting KMC build & pooling"
 info "Parameters: k=${K} ci=${CI} cx=${CX} cs=${CS} threads=${THREADS} mem_gb=${MEM_GB}"
 
@@ -177,6 +194,7 @@ trait_count="$(wc -l < "${TRAITS_LIST}" | tr -d '[:space:]')"
 if [[ "${trait_count}" -ne 2 ]]; then err "metadata must contain exactly two traits; found: ${trait_count}"; exit 3; fi
 trait1="$(sed -n '1p' "${TRAITS_LIST}")"
 trait2="$(sed -n '2p' "${TRAITS_LIST}")"
+fi
 
 build_sample_db() {
   sid="$1"; trait="$2"
@@ -214,8 +232,8 @@ merge_and_delete() {
   db_dir="${TMPDIR}/${sid}"
   db="${db_dir}/${sid}"
   if [[ ! -f "${db}.kmc_pre" || ! -f "${db}.kmc_suf" ]]; then
-    warn "DB missing for ${sid} in TMP — skipping merge"
-    return
+    err "DB missing for ${sid} in TMP"
+    return 1
   fi
   info "Merging into pool: ${sid} ${trait}"
   "${BIN_DIR}/update_pool_1.sh" --sample-db "${db}" --trait "${trait}" --outdir "${RESULTS_DIR}" --kmc-bin "${KMC_BIN}" --threads "${THREADS}" >> "${LOGFILE}" 2>&1
@@ -223,16 +241,48 @@ merge_and_delete() {
   rmdir "${db_dir}" 2>/dev/null || true
 }
 
-for trait in "${trait1}" "${trait2}"; do
-  info "Processing trait=${trait}"
+if [[ -n "${WORKER_TRAIT}" ]]; then
+  info "Processing trait=${WORKER_TRAIT}"
   while IFS=$'\t' read -r sid t; do
     [[ -z "${sid:-}" ]] && continue
-    [[ "${t:-}" == "${trait}" ]] || continue
+    [[ "${t:-}" == "${WORKER_TRAIT}" ]] || continue
     build_sample_db "${sid}" "${t}"
     merge_and_delete "${sid}" "${t}"
   done < "${SAMPLE_TRAIT_TSV}"
-  info "Pool completed: ${trait} → pooled_${trait}.kmc_pre / .kmc_suf"
+  info "Pool completed: ${WORKER_TRAIT}"
+  exit 0
+fi
+
+worker_threads=$((THREADS / GROUP_JOBS))
+worker_mem=$((MEM_GB / GROUP_JOBS))
+info "Group jobs=${GROUP_JOBS}; per group: threads=${worker_threads}, KMC memory=${worker_mem} GB"
+for trait in "${trait1}" "${trait2}"; do
+  : > "${LOGROOT}/build_pooled_kmc_files.${trait}.log"
 done
+# Python owns process groups, so cancellation includes shell and KMC descendants.
+python3 "${BIN_DIR}/group_jobs.py" --jobs "${GROUP_JOBS}" --trait "${trait1}" --trait "${trait2}" -- \
+  bash "${BIN_DIR}/build_groups_1.sh" --metadata "${METADATA}" --outdir "${OUTDIR_BASE}" \
+  --k "${K}" --ci "${CI}" --cx "${CX}" --cs "${CS}" --threads "${worker_threads}" \
+  --mem-gb "${worker_mem}" --kmc-bin "${KMC_BIN}" &
+scheduler_pid=$!
+stop_groups() {
+  trap '' INT TERM
+  kill -TERM "${scheduler_pid}" 2>/dev/null || true
+  wait "${scheduler_pid}" 2>/dev/null || true
+  exit 130
+}
+trap stop_groups INT TERM
+rc_groups=0
+wait "${scheduler_pid}" || rc_groups=$?
+trap - INT TERM
+# Deterministic concatenation keeps per-sample statistics blocks intact.
+for trait in "${trait1}" "${trait2}"; do
+  cat "${LOGROOT}/build_pooled_kmc_files.${trait}.log" >> "${LOGFILE}"
+done
+if [[ "${rc_groups}" -ne 0 ]]; then
+  err "Group processing failed; no statistics or success checkpoint published"
+  exit "${rc_groups}"
+fi
 
 info "Aggregating stats"
 "${BIN_DIR}/aggregate_kmc_stats_and_totals_1.sh" --metadata "${METADATA}" --outdir "${RESULTS_DIR}" --logfile "${LOGFILE}" >> "${LOGFILE}" 2>&1

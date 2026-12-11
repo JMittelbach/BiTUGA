@@ -92,7 +92,7 @@ class NativeSampleJobsTests(unittest.TestCase):
             metadata.write_text(''.join(rows))
             outputs = []
             counts = []
-            for jobs in (1, 2):
+            for jobs in (1, 2, 4):
                 out = work / f'jobs{jobs}'
                 stats = out / 'results/statistics'
                 stats.mkdir(parents=True)
@@ -113,9 +113,9 @@ class NativeSampleJobsTests(unittest.TestCase):
                 counts.append([line.split('] [INFO] ')[1] for line in result.stdout.splitlines()
                                if 'PRESENT_UNITIGS\t' in line])
                 outputs.append(out)
-            self.assertEqual(sorted(counts[0]), sorted(counts[1]))
+            self.assertTrue(all(sorted(count) == sorted(counts[0]) for count in counts))
             self.assertEqual(sorted(counts[0]), ['[a] PRESENT_UNITIGS\t1',
                                                '[b] PRESENT_UNITIGS\t1',
                                                '[c] PRESENT_UNITIGS\t2'])
-            self.assertEqual((outputs[0] / 'results/unitig_presence.tsv').read_bytes(),
-                             (outputs[1] / 'results/unitig_presence.tsv').read_bytes())
+            self.assertTrue(all((out / 'results/unitig_presence.tsv').read_bytes() ==
+                                (outputs[0] / 'results/unitig_presence.tsv').read_bytes() for out in outputs))

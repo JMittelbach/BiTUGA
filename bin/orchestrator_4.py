@@ -10,6 +10,8 @@ import tempfile
 import threading
 import time
 from sample_jobs import run_pipeline, run_sample_jobs
+from metadata_io import read_metadata_table, write_metadata
+from read_layout import resolve_samples
 from collections import Counter
 from pathlib import Path
 from datetime import datetime
@@ -50,6 +52,8 @@ def parse_args():
     p.add_argument("--sample-jobs", type=int, default=1,
                    help="Concurrent samples (default 1); share --threads between matchers. "
                         "Each sample also runs one postprocessor and needs its own RAM.")
+    p.add_argument("--read-layout", choices=("auto", "single", "paired"), default="auto",
+                   help="Auto recognizes complete named mate pairs; ambiguous files require an explicit layout.")
     p.add_argument("--carrier-threshold", type=int, default=3)
     p.add_argument("--min-carrier", dest="carrier_threshold", type=int, help=argparse.SUPPRESS)
     p.add_argument("--anchor-bp", type=int, default=12)
@@ -81,29 +85,8 @@ def parse_args():
     return p.parse_args()
 
 def load_metadata(meta_path: Path):
-    samples = {}
-    traits = set()
-    with meta_path.open("r", encoding="utf-8") as fh:
-        header = fh.readline()
-        cols = [c.strip() for c in header.rstrip("\n").split("\t")]
-        idx_path = cols.index("path")
-        idx_sample = cols.index("sample_id")
-        idx_trait = cols.index("trait")
-        for line in fh:
-            if not line.strip():
-                continue
-            parts = line.rstrip("\n").split("\t")
-            if len(parts) <= max(idx_path, idx_sample, idx_trait):
-                continue
-            p = parts[idx_path].strip()
-            sid = parts[idx_sample].strip()
-            tr = parts[idx_trait].strip()
-            if not sid or not p or not tr:
-                continue
-            samples.setdefault(sid, {"trait": tr, "paths": []})
-            samples[sid]["paths"].append(p)
-            traits.add(tr)
-    return samples, sorted(traits)
+    _, samples, traits = read_metadata_table(meta_path)
+    return samples, traits
 
 def parse_unitig_stats(stats_path: Path):
     if not stats_path.is_file():
@@ -588,18 +571,15 @@ def main():
     samples, traits = load_metadata(meta_path)
     n_samples = len(samples)
     trait_counts = {}
-    all_even = True
+    try:
+        resolve_samples(samples, args.read_layout)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     for sid, info in samples.items():
-        n = len(info["paths"])
-        if n % 2 != 0:
-            all_even = False
         trait_counts[info["trait"]] = trait_counts.get(info["trait"], 0) + 1
     trait0, trait1 = ordered_traits_from_counts(Counter(trait_counts))
-
-    if all_even:
-        mode_global = "paired-end (auto, all samples have even #FASTQ)"
-    else:
-        mode_global = "mixed"
+    layouts = {"paired" if info["paired"] else "single" for info in samples.values()}
+    mode_global = ", ".join(sorted(layouts))
 
     log("=== UNITIG MATCHING START ===", to_main=True)
     log(f"METADATA\t{meta_path.name}", to_main=True)
@@ -700,7 +680,7 @@ def main():
 
         present_bin = matcher_dir / f"{sid}.present_unitigs.bin"
 
-        paired = (n_fastq % 2 == 0 and n_fastq >= 2)
+        paired = info["paired"]
 
         base_cmd_post = [
             str(root_dir / "bin" / "postprocess_minimatcher"),
@@ -723,6 +703,8 @@ def main():
             "--long-min-segment", str(args.long_min_segment),
             "--min-bridging-pairs", str(args.min_bridging_pairs),
         ]
+        if not paired:
+            base_cmd_post.append("--single-end")
         if args.full_gapless_long:
             base_cmd_post.append("--full-gapless-long")
 
@@ -731,7 +713,7 @@ def main():
             "--threads", str(threads_eff),
             "--query_split_size", str(args.query_split_size),
             "--reverse_complement", args.reverse_complement,
-            "--display", "q.seqlen q.read_pairs",
+            "--display", "q.seqlen q.read_pairs" if paired else "q.seqlen",
             "--kmer_length", str(args.kmer_length),
             "--minimum_mem_length", str(args.min_mem_length),
         ]
@@ -773,10 +755,13 @@ def main():
 
     log("[MERGE] START", to_main=True)
 
+    merge_metadata = matcher_dir / "metadata.normalized.tsv"
+    rows, _, _ = read_metadata_table(meta_path)
+    write_metadata(merge_metadata, rows)
     cmd_merge = [
         str(orchestrator_root / "bin" / "merge_matches"),
         "--indir", str(matcher_dir),
-        "--metadata", str(meta_path),
+        "--metadata", str(merge_metadata),
         "--out", str(presence_table),
         "--stats", str(matches_stats),
         "--unitig-stats", str(unitig_stats_path),

@@ -46,7 +46,7 @@ class PoolThreadTests(unittest.TestCase):
             fake_kmc_tools.write_text(
                 "#!/usr/bin/env bash\n"
                 "printf '%s\\n' \"$@\" > \"$KMC_TOOLS_ARGS_LOG\"\n"
-                "for output in \"$@\"; do :; done\n"
+                "while [[ $1 != union ]]; do shift; done; output=$2\n"
                 ": > \"${output}.kmc_pre\"\n"
                 ": > \"${output}.kmc_suf\"\n"
             )

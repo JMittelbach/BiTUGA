@@ -117,7 +117,7 @@ class SyntheticPassVTests(unittest.TestCase):
         proc = subprocess.run(
             [sys.executable, "-B", str(ROOT / "bin/orchestrator_5.py"),
              "--outdir", str(self.root), "--metadata", str(self.metadata),
-             "--fdr", mode, "--split-by-bias"],
+             *(["--fdr", mode] if mode else []), "--split-by-bias"],
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -192,10 +192,46 @@ class SyntheticPassVTests(unittest.TestCase):
         self.assertEqual(summary["multiple_testing_correction"], "none")
         self.assertEqual(set(exported), {"signal"})
 
-    def test_auto_preserves_uncorrected_fallback(self):
+    def test_auto_keeps_bh_for_sparse_signal(self):
         summary, _, exported = self.run_pass(self.sparse_signal(), "auto")
-        self.assertEqual(summary["multiple_testing_correction"], "none")
-        self.assertEqual(set(exported), {"signal"})
+        self.assertEqual(summary["multiple_testing_correction"], "BH")
+        self.assertEqual(exported, {})
+
+    def test_disabling_split_export_removes_previous_group_files(self):
+        self.run_pass([('hit',5,0)], 'bh')
+        proc = subprocess.run([sys.executable, '-B', str(ROOT/'bin/orchestrator_5.py'),
+                               '--outdir',str(self.root),'--metadata',str(self.metadata)],
+                              capture_output=True,text=True,timeout=30)
+        self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
+        self.assertTrue((self.results/'significant_unitigs.fa').read_text())
+        self.assertEqual(list(self.results.glob('significant_unitigs_*.fa')),[])
+
+    def test_extractor_requires_explicit_raw_mode(self):
+        self.run_pass([('hit',5,0)], 'none')
+        proc = subprocess.run([sys.executable, '-B', str(ROOT/'bin/extract_unitigs_5.py'),
+                               '--outdir',str(self.root)],capture_output=True,text=True,timeout=30)
+        self.assertNotEqual(proc.returncode,0)
+        self.assertIn('Adjusted p-values missing',proc.stderr)
+
+    def test_default_is_bh(self):
+        summary, _, exported = self.run_pass(self.sparse_signal(), None)
+        self.assertEqual(summary['multiple_testing_correction'], 'BH')
+        self.assertEqual(exported, {})
+
+    def test_bh_step_up_detects_many_signals_beyond_rank_one_bound(self):
+        summary, rows, exported = self.run_pass(
+            [(f'signal{i}',5,0) for i in range(20)] + [(f'null{i}',2,2) for i in range(80)], 'auto')
+        self.assertEqual(len(exported),20)
+        self.assertEqual(summary['multiple_testing_correction'],'BH')
+        self.assertEqual(summary['bh_can_be_significant'],'true')
+        self.assertAlmostEqual(float(rows['signal0']['p_adj']), 5/126)
+
+    def test_empty_rerun_clears_all_split_outputs(self):
+        self.run_pass([('hit',5,0)], 'bh')
+        self.assertTrue((self.results/'significant_unitigs_A.fa').read_text())
+        self.run_pass([('hit',2,2)], 'bh')
+        for suffix in ('', '_A', '_B'):
+            self.assertEqual((self.results/f'significant_unitigs{suffix}.fa').read_text(), '')
 
     def test_auto_preserves_bh_when_feasible(self):
         summary, rows, exported = self.run_pass([("signal", 5, 0)], "auto")

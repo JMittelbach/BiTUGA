@@ -28,7 +28,7 @@ Key options:
   --prev-max <float>     0.75            Drop k-mers present in more than this fraction of samples
   --group-contrast       off             Shortcut: set group-min=0.50 and group-max=0.30 (overridable)
   --raw-p-threshold <float> 0.01         Raw p threshold if no FDR
-  --fdr                  auto            Multiple testing: auto | bh | storey | none
+  --fdr                  bh              Multiple testing: bh (default) | auto (alias for bh) | storey | none
   --max-prev-diff        off             Also emit “perfect” k-mers (100% in one trait group, 0% in the other)
 
 Minimal example:
@@ -54,6 +54,7 @@ Usage:
     [--kmc-bin <dir>] \
     [--k <int>] [--ci <int>] [--cx <int>] \
     [--threads <int>] [--mem-gb <int>] \
+    [--group-jobs <1|2>] [--read-layout auto|single|paired] \
     [--sample-jobs <int>] [--nt-threads <int>] \
     [--prev-min <float>] [--prev-max <float>] \
     [--group-min <float>] [--group-max <float>] \
@@ -88,6 +89,16 @@ Argument groups:
     --k <int>             31                k-mer length
     --ci <int>            2                 KMC min counter (min enforced: 2)
     --cx <int>            4294967295        KMC max counter
+    --group-jobs <1|2>    1                 Concurrent trait pools; divide threads and KMC memory between groups
+
+  Pass I parallel execution (opt-in):
+    --group-jobs 2 runs both groups concurrently, with one sample per group.
+    Per group: floor(threads/group-jobs) threads and floor(mem-gb/group-jobs)
+    GB for KMC. Both budgets must be at least group-jobs; odd remainders are
+    unused. Each group updates only its own pool and has its own log.
+    A failure cancels the other group, including KMC descendants, and prevents
+    statistics aggregation and the success checkpoint. RAM limits apply to
+    KMC counting, not a hard limit on all processes or kmc_tools unions.
 
   Step II — k-mer selection:
     --prev-min <float>    0.25              Global min prevalence (overrides adaptive)
@@ -106,6 +117,7 @@ Argument groups:
     --augment-singleton-unitigs off         Keep all unitigs (no length filter, min_mem=k) and append k-length unitigs from candidate_kmers
 
   Step IV — nt_mini_matcher:
+    --read-layout        auto              auto: named R1/R2 pairs; single: independent files; paired: explicit pairs
     --sample-jobs         1                 Concurrent samples; split --nt-threads between matchers (RAM grows per sample)
     --nt-threads          (threads)         Matcher thread budget; divided by sample-jobs, max 16 per matcher
     --min-carrier         3                 Min carriers to mark unitig present (scale with expected coverage)
@@ -153,8 +165,8 @@ Argument groups:
     --fisher-min-delta-prev  0.0            Min absolute prevalence difference to test unitig
     --fisher-min-bias-prev   0.0            Min prevalence in biased trait for FASTA output
     --fdr-alpha              0.05           Alpha for BH if used
-    --fdr                    auto           Multiple testing: auto | bh | storey | none
-    --raw-p-threshold        0.01           Raw p threshold when fdr-mode=none/auto fallback
+    --fdr                    bh             Multiple testing: bh (default) | auto (alias for bh) | storey | none
+    --raw-p-threshold        0.01           Exploratory raw p threshold when fdr=none
     --fisher-split-by-bias   off            Write two separate FASTA (for each trait group)
 
   Plotting:
@@ -180,6 +192,8 @@ ENTROPY_UNITIG=""
 METADATA_SET="0"
 NT_THREADS=""
 P4_SAMPLE_JOBS="1"
+READ_LAYOUT="auto"
+GROUP_JOBS="1"
 P4_CARRIER=""
 P4_ANCHOR=""
 P4_QSPLIT=""
@@ -295,6 +309,7 @@ while [[ $# -gt 0 ]]; do
     --cx)       CX="$2"; shift 2;;
     --threads)  THREADS="$2"; shift 2;;
     --mem-gb)   MEM_GB="$2"; shift 2;;
+    --group-jobs) GROUP_JOBS="$2"; shift 2;;
     --prev-min) PREV_MIN="$2"; shift 2;;
     --prev-max) PREV_MAX="$2"; shift 2;;
     --adaptive-prev|--adaptive-prev-thresholds) ADAPTIVE_MODE="$2"; shift 2;;
@@ -314,6 +329,7 @@ while [[ $# -gt 0 ]]; do
     --max-replicate-qry) P4_MAXREP_QRY="$2"; shift 2;;
     --nt-threads) NT_THREADS="$2"; shift 2;;
     --sample-jobs) P4_SAMPLE_JOBS="$2"; shift 2;;
+    --read-layout) READ_LAYOUT="$2"; shift 2;;
     --carrier-threshold) P4_CARRIER="$2"; shift 2;;
     --min-carrier) P4_CARRIER="$2"; shift 2;;
     --anchor-bp) P4_ANCHOR="$2"; shift 2;;
@@ -355,7 +371,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "${FISH_SIG_MODE}" ]]; then
-  FISH_SIG_MODE="auto"
+  FISH_SIG_MODE="bh"
 else
   # normalize; unknown -> error
   FISH_SIG_MODE="$(printf '%s' "${FISH_SIG_MODE}" | tr '[:upper:]' '[:lower:]')"
@@ -377,6 +393,7 @@ fi
 [[ -n "${THREADS}"    ]] && validate_int_min "threads" "${THREADS}" 1
 [[ -n "${NT_THREADS}" ]] && validate_int_min "nt-threads" "${NT_THREADS}" 1
 validate_int_min "sample-jobs" "${P4_SAMPLE_JOBS}" 1
+case "${READ_LAYOUT}" in auto|single|paired) ;; *) echo "[ERR] --read-layout must be auto, single or paired" >&2; exit 1;; esac
 if [[ -n "${MEM_GB}" ]]; then
   validate_int_min "mem-gb" "${MEM_GB}" 1
   if (( MEM_GB > 1024 )); then
@@ -385,6 +402,10 @@ if [[ -n "${MEM_GB}" ]]; then
     echo "[ERR] If you pass SLURM_MEM_PER_NODE, convert MB to GB first (e.g. --mem-gb \$((SLURM_MEM_PER_NODE/1024)))." >&2
     exit 1
   fi
+fi
+if ! [[ "${GROUP_JOBS}" =~ ^[12]$ ]] || (( ${THREADS:-12} < GROUP_JOBS || ${MEM_GB:-16} < GROUP_JOBS )); then
+  echo "[ERR] --group-jobs must be 1 or 2; threads and mem-gb must each be >= group-jobs" >&2
+  exit 1
 fi
 [[ -n "${P4_QSPLIT}"  ]] && validate_int_min "query-split-size" "${P4_QSPLIT}" 1
 [[ -n "${K}"          ]] && validate_int_min "k" "${K}" 1
@@ -462,13 +483,13 @@ META_TRAITS_EFF="${META_TRAITS:-${ROOT_DIR}/trait_info.tsv}"
 case "${META_OUT_EFF}"    in /*) : ;; *) META_OUT_EFF="${ROOT_DIR}/${META_OUT_EFF}";; esac
 case "${META_TRAITS_EFF}" in /*) : ;; *) META_TRAITS_EFF="${ROOT_DIR}/${META_TRAITS_EFF}";; esac
 META_DIRS_ABS=()
-for d in "${META_DIRS[@]}"; do
+for d in "${META_DIRS[@]+"${META_DIRS[@]}"}"; do
   case "${d}" in /*) META_DIRS_ABS+=("${d}") ;; *) META_DIRS_ABS+=("${ROOT_DIR}/${d}") ;; esac
 done
 
 ensure_meta(){
   [[ -x "${PASS0_BIN}" ]] || { echo "[ERR] not executable: ${PASS0_BIN}" >&2; exit 1; }
-  if [[ ${#META_DIRS_ABS[@]} -eq 0 ]]; then
+  if [[ -z "${META_DIRS_ABS[*]:-}" ]]; then
     echo "[ERR] --meta-dir <dir> required to build metadata (Pass 0)" >&2
     exit 1
   fi
@@ -481,35 +502,9 @@ ensure_meta(){
     echo "[ERR] trait info not found (searched: ${META_TRAITS_EFF})" >&2
     exit 1
   fi
-  # sanity: at least two distinct trait values
-  if ! python3 - "$META_TRAITS_EFF" <<'PY'
-import sys, re
-path=sys.argv[1]
-splitter=re.compile(r"[,;\t]+|\s+")
-traits=set()
-with open(path,"r",encoding="utf-8") as fh:
-    header_seen=False
-    for line in fh:
-        line=line.strip()
-        if not line or line.startswith("#"): continue
-        parts=[p for p in splitter.split(line) if p]
-        if not parts: continue
-        if not header_seen and parts[0].lower() in {"id","sample_id","sample"}:
-            header_seen=True
-            continue
-        if len(parts)>=2:
-            traits.add(parts[1].strip().lower())
-if len(traits) < 2:
-    sys.stderr.write(f"[ERR] trait info must contain at least two distinct trait values: {path}\n")
-    sys.exit(2)
-PY
-  then
-    echo "[ERR] trait_info sanity check failed" >&2
-    exit $?
-  fi
   CMD0=( python3 "${PASS0_BIN}" "-o" "${META_OUT_EFF}" "-t" "${META_TRAITS_EFF}" )
   for d in "${META_DIRS_ABS[@]}"; do CMD0+=( "-d" "${d}" ); done
-  for ex in "${META_EXCLUDE[@]:-}"; do CMD0+=( "--exclude" "${ex}" ); done
+  for ex in "${META_EXCLUDE[@]+"${META_EXCLUDE[@]}"}"; do CMD0+=( "--exclude" "${ex}" ); done
   set +e
   { "${CMD0[@]}" 2>&1 | while IFS= read -r line; do logi "$line"; done; }
   rc0=${PIPESTATUS[0]}
@@ -601,7 +596,7 @@ clean_pass(){
             "${OUTDIR%/}/results/statistics/unitig_fishers.txt" \
             "${OUTDIR%/}/results/statistics/unitigs_fishers_detailed.tsv" \
             "${OUTDIR%/}/results/significant_unitigs.fa" \
-            "${OUTDIR%/}/results/significant_unitigs_trait"*".fa" 2>/dev/null || true
+            "${OUTDIR%/}/results/significant_unitigs_"*".fa" 2>/dev/null || true
       rm -rf "${OUTDIR%/}/results/statistics/plots" 2>/dev/null || true
       ;;
   esac
@@ -648,18 +643,7 @@ if [[ "${START_PASS}" -gt 0 ]]; then
       exit 1
     fi
   done
-  for ((p=START_PASS; p<=5; p++)); do
-    pass_mark="$(mark_path "$p")"
-    if [[ -f "${pass_mark}" ]]; then
-      logi "start-pass=${START_PASS}: cleaning checkpoint for pass ${p}"
-      clean_pass "$p"
-      continue
-    fi
-    if outputs_exist "$p"; then
-      logi "start-pass=${START_PASS}: cleaning outputs for pass ${p}"
-      clean_pass "$p"
-    fi
-  done
+
 fi
 
 if should_run_pass 0; then
@@ -703,6 +687,74 @@ fi
 [[ -x "${PASS3_PY}" ]]     || { echo "[ERR] not executable: ${PASS3_PY}" >&2; exit 1; }
 [[ -x "${PASS4_BIN}" ]]    || { echo "[ERR] not executable: ${PASS4_BIN}" >&2; exit 1; }
 [[ -x "${PASS5_BIN}" ]]    || { echo "[ERR] not executable: ${PASS5_BIN}" >&2; exit 1; }
+
+# Validate and normalize a run-local copy; never rewrite user-supplied metadata.
+SOURCE_METADATA="${METADATA}"
+METADATA="${OUTDIR%/}/metadata.normalized.tsv"
+python3 "${NM}" --in "${SOURCE_METADATA}" --output "${METADATA}"
+STATE_CMD=( python3 "${ROOT_DIR}/bin/run_state.py" --outdir "${OUTDIR}" --metadata "${METADATA}" --source-root "${ROOT_DIR}" --start-pass "${START_PASS}" )
+[[ -n "${META_TRAITS}" ]] && STATE_CMD+=( --traits "${META_TRAITS_EFF}" )
+STATE_CMD+=( --setting 1 k "${K:-31}" )
+STATE_CMD+=( --setting 1 ci "${CI:-2}" )
+STATE_CMD+=( --setting 1 cx "${CX:-4294967295}" )
+STATE_CMD+=( --setting 1 kmc_bin "${KMC_BIN}" )
+STATE_CMD+=( --setting 2 prev_min "${PREV_MIN}" )
+STATE_CMD+=( --setting 2 prev_max "${PREV_MAX}" )
+STATE_CMD+=( --setting 2 adaptive "${ADAPTIVE_MODE}" )
+STATE_CMD+=( --setting 2 group_min "${GROUP_MIN}" )
+STATE_CMD+=( --setting 2 group_max "${GROUP_MAX}" )
+STATE_CMD+=( --setting 2 perfect_only "${PERFECT_ONLY}" )
+STATE_CMD+=( --setting 2 perfect_extra "${PERFECT_EXTRA}" )
+STATE_CMD+=( --setting 2 entropy "${ENTROPY_KMER}" )
+STATE_CMD+=( --setting 2 homopolymer_off "${HOMO_OFF}" )
+STATE_CMD+=( --setting 2 homopolymer_frac "${HOMO_FRAC}" )
+STATE_CMD+=( --setting 3 augment_singletons "${P4_AUG_SINGLE}" )
+STATE_CMD+=( --setting 4 read_layout "${READ_LAYOUT}" )
+STATE_CMD+=( --setting 4 p4_carrier "${P4_CARRIER}" )
+STATE_CMD+=( --setting 4 p4_anchor "${P4_ANCHOR}" )
+STATE_CMD+=( --setting 4 p4_qsplit "${P4_QSPLIT}" )
+STATE_CMD+=( --setting 4 p4_kmerlen "${P4_KMERLEN}" )
+STATE_CMD+=( --setting 4 p4_minmem "${P4_MINMEM}" )
+STATE_CMD+=( --setting 4 p4_rc "${P4_RC}" )
+STATE_CMD+=( --setting 4 p4_sfrac "${P4_SFRAC}" )
+STATE_CMD+=( --setting 4 p4_mfrac "${P4_MFRAC}" )
+STATE_CMD+=( --setting 4 p4_lfrac "${P4_LFRAC}" )
+STATE_CMD+=( --setting 4 p4_sminbp "${P4_SMINBP}" )
+STATE_CMD+=( --setting 4 p4_mminbp "${P4_MMINBP}" )
+STATE_CMD+=( --setting 4 p4_lminbp "${P4_LMINBP}" )
+STATE_CMD+=( --setting 4 p4_bridge "${P4_BRIDGE}" )
+STATE_CMD+=( --setting 4 p4_sminseg "${P4_SMINSEG}" )
+STATE_CMD+=( --setting 4 p4_mminseg "${P4_MMINSEG}" )
+STATE_CMD+=( --setting 4 p4_lminseg "${P4_LMINSEG}" )
+STATE_CMD+=( --setting 4 p4_minbridge "${P4_MINBRIDGE}" )
+STATE_CMD+=( --setting 4 p4_gapless "${P4_GAPLESS}" )
+STATE_CMD+=( --setting 4 p4_maxrep_ref "${P4_MAXREP_REF}" )
+STATE_CMD+=( --setting 4 p4_maxrep_qry "${P4_MAXREP_QRY}" )
+STATE_CMD+=( --setting 5 fish_min_global "${FISH_MIN_GLOBAL}" )
+STATE_CMD+=( --setting 5 fish_max_global "${FISH_MAX_GLOBAL}" )
+STATE_CMD+=( --setting 5 fish_adapt "${FISH_ADAPT}" )
+STATE_CMD+=( --setting 5 fish_min_delta "${FISH_MIN_DELTA}" )
+STATE_CMD+=( --setting 5 fish_min_bias "${FISH_MIN_BIAS}" )
+STATE_CMD+=( --setting 5 fish_alpha "${FISH_ALPHA}" )
+STATE_CMD+=( --setting 5 fish_sig_mode "${FISH_SIG_MODE}" )
+STATE_CMD+=( --setting 5 fish_pthr "${FISH_PTHR}" )
+STATE_CMD+=( --setting 5 fish_split "${FISH_SPLIT}" )
+python3 "${ROOT_DIR}/bin/read_layout.py" --metadata "${METADATA}" --read-layout "${READ_LAYOUT}"
+"${STATE_CMD[@]}"
+if [[ "${START_PASS}" -gt 0 ]]; then
+  for ((p=START_PASS; p<=5; p++)); do
+    pass_mark="$(mark_path "$p")"
+    if [[ -f "${pass_mark}" ]]; then
+      logi "start-pass=${START_PASS}: cleaning checkpoint for pass ${p}"
+      clean_pass "$p"
+      continue
+    fi
+    if outputs_exist "$p"; then
+      logi "start-pass=${START_PASS}: cleaning outputs for pass ${p}"
+      clean_pass "$p"
+    fi
+  done
+fi
 
 ul_soft="$(ulimit -Sn || echo 256)"; if [[ "${ul_soft}" -lt 4096 ]]; then ulimit -n 4096 2>/dev/null || true; fi
 
@@ -764,8 +816,7 @@ ARGS_A=( "--metadata" "${METADATA}" "--outdir" "${OUTDIR}" )
 ARGS_A+=( "--ci" "${CI_EFF}" )
 [[ -n "${CX}"      ]] && ARGS_A+=( "--cx" "${CX}" )
 ARGS_A+=( "--cs" "${CS_EFF}" )
-[[ -n "${THREADS}" ]] && ARGS_A+=( "--threads" "${THREADS}" )
-[[ -n "${MEM_GB}"  ]] && ARGS_A+=( "--mem-gb" "${MEM_GB}" )
+ARGS_A+=( "--threads" "${THREADS_EFF}" "--mem-gb" "${MEM_EFF}" "--group-jobs" "${GROUP_JOBS}" )
 [[ -n "${KMC_BIN}" ]] && ARGS_A+=( "--kmc-bin" "${KMC_BIN}" )
 
 PASS1_MARK="$(mark_path 1)"
@@ -896,7 +947,7 @@ else
 fi
 
 CMD_P4=( python3 "${PASS4_BIN}" --outdir "${OUTDIR}" --metadata "${METADATA}" --threads "${NT_THREADS_EFF}" )
-CMD_P4+=( --sample-jobs "${P4_SAMPLE_JOBS}" )
+CMD_P4+=( --sample-jobs "${P4_SAMPLE_JOBS}" --read-layout "${READ_LAYOUT}" )
 [[ -n "${P4_CARRIER}"    ]] && CMD_P4+=( "--carrier-threshold" "${P4_CARRIER}" )
 [[ -n "${P4_ANCHOR}"     ]] && CMD_P4+=( "--anchor-bp" "${P4_ANCHOR}" )
 CMD_P4+=( "--query-split-size" "${P4_QSPLIT_EFF}" )
@@ -986,7 +1037,16 @@ else
   rc_p5=${PIPESTATUS[0]}
   set -e
   logi "Pass V end rc=${rc_p5}"
-  P5_RC="${rc_p5}"
+  if [[ ${rc_p5} -ne 0 ]]; then
+    loge "Pass V failed; no success checkpoint written"
+    exit "${rc_p5}"
+  fi
+  for required in "${OUTDIR}/results/statistics/unitig_association_stats.txt" \
+                  "${OUTDIR}/results/statistics/unitig_association_details.tsv" \
+                  "${OUTDIR}/results/significant_unitigs.fa"; do
+    [[ -f "${required}" ]] || { loge "Pass V output missing: ${required}"; exit 1; }
+  done
+  P5_RC=0
   touch "${PASS5_MARK}"
   PLOT_OK="1"
 fi
