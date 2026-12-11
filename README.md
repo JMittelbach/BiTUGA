@@ -146,7 +146,7 @@ options.
 |---|---|---|
 | I · Count | KMC counts sample k-mers and builds pooled databases | `--k`, `--ci`, `--cx`, `--threads`, `--mem-gb` |
 | II · Select | Filter k-mers by global and group prevalence | `--prev-min`, `--prev-max`, `--group-min`, `--group-max`, `--group-contrast` |
-| III · Assemble | BCALM assembles retained k-mers into unitigs, followed by unitig filtering | `--k`, `--augment-singleton-unitigs` |
+| III · Assemble | BCALM assembles retained k-mers into unitigs and records their lengths | `--k`, `--augment-singleton-unitigs` |
 | IV · Verify | MiniMatcher matches each sample's reads against unitigs and derives presence calls | `--min-carrier`, `--nt-threads`, `--query-split-size`, `--sample-jobs` |
 | V · Test | Fisher's exact tests compare the two groups; export significant unitigs | `--fdr`, `--fdr-alpha`, `--raw-p-threshold`, `--fisher-min-delta-prev` |
 
