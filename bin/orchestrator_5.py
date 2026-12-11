@@ -79,10 +79,10 @@ def main():
     parser.add_argument("--min-delta-prev", type=float, default=0.0, help="Minimum absolute prevalence difference to test a unitig (default: 0.0).")
     parser.add_argument("--min-bias-prev", type=float, default=0.0, help="Minimum prevalence in biased trait for FASTA output (default: 0.0).")
     parser.add_argument("--alpha", type=float, default=0.05, help="FDR level for BH correction (default: 0.05).")
-    parser.add_argument("--sig-mode", dest="fdr_mode", help=argparse.SUPPRESS)
-    parser.add_argument("--fdr", dest="fdr_mode", choices=["auto", "bh", "storey", "none"], default="auto",
-                        help="Multiple testing: auto (default) chooses BH if feasible, otherwise raw p; 'bh' forces BH; 'storey' uses Storey q-values; 'none' uses raw p threshold.")
-    parser.add_argument("--p-threshold", type=float, default=0.01, help="p-value threshold used when fdr-mode=none or auto falls back (default: 0.01).")
+    parser.add_argument("--sig-mode", dest="fdr_mode", default=argparse.SUPPRESS, choices=["auto", "bh", "storey", "none"], help=argparse.SUPPRESS)
+    parser.add_argument("--fdr", dest="fdr_mode", choices=["auto", "bh", "storey", "none"], default="bh",
+                        help="Multiple testing: bh (default); auto aliases bh; storey uses q-values; none uses exploratory raw p-values.")
+    parser.add_argument("--p-threshold", type=float, default=0.01, help="p-value threshold used only when fdr-mode=none (default: 0.01).")
     parser.add_argument("--hist-bins", type=int, default=50, help="Number of bins for p-value and p_adj histograms (default: 50).")
     parser.add_argument("--split-by-bias", action="store_true", help="Write separate FASTA files per biased trait.")
     args = parser.parse_args()

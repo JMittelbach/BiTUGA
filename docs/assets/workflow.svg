@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="764" viewBox="0 0 1000 764" role="img" aria-labelledby="title desc">
 <title id="title">BiTUGA workflow</title>
-<desc id="desc">Input: short-read FASTQs and two trait groups. Pass I: KMC counts k-mers. Pass II: select k-mers by sample prevalence and group contrast. Pass III: BCALM assembles unitigs. Pass IV: MiniMatcher verifies unitig presence in each sample using read support. Pass V: Fisher exact tests compare groups with the selected multiple-testing mode. Output: significant unitigs, association tables and plots. No reference genome is required. The default FDR auto mode can fall back to raw p-values.</desc>
+<desc id="desc">Input: short-read FASTQs and two trait groups. Pass I: KMC counts k-mers. Pass II: select k-mers by sample prevalence and group contrast. Pass III: BCALM assembles unitigs. Pass IV: MiniMatcher verifies unitig presence in each sample using read support. Pass V: Fisher exact tests compare groups with the selected multiple-testing mode. Output: significant unitigs, association tables and plots. No reference genome is required. BH correction is the default; raw p-values require explicit exploratory mode.</desc>
 <style>text{font-family:Arial,Helvetica,sans-serif;fill:#edf0f5}.heading{font-size:26px;font-weight:700}.title{font-size:22px;font-weight:700}.body{font-size:18px;fill:#b9c1cf}.number{font-family:monospace;font-size:16px;fill:#b9c1cf}.tool{font-size:16px;font-weight:700}</style>
 <g shape-rendering="crispEdges">
 <path fill="#12151b" d="M8 0h984v4h4v4h4v748h-4v4h-4v4H8v-4h-4v-4H0V8h4v-4h4z"/>
@@ -47,7 +47,7 @@
 <text x="104" y="548" class="title">Test association with the trait</text>
 <text x="920" y="547" class="number">V</text>
 <text x="104" y="580" class="body">Fisher’s exact tests compare presence in the two groups.</text>
-<text x="104" y="606" class="body">Choose BH, Storey or raw p-values; auto can fall back to raw p-values.</text>
+<text x="104" y="606" class="body">BH correction by default; raw p-values only with explicit --fdr none.</text>
 <path d="M500 458v42" fill="none" stroke="#788395" stroke-width="3"/><path fill="#a8b2c2" d="M492 496h16v4h-4v4h-4v4h-4v-4h-4z"/>
 <path d="M500 630v30" fill="none" stroke="#788395" stroke-width="3"/><path fill="#a8b2c2" d="M492 656h16v4h-4v4h-4v4h-4v-4h-4z"/>
 <path fill="#191d25" stroke="#3b4352" stroke-width="2" d="M32 672h936v4h4v4h4v52h-4v4h-4v4H32v-4h-4v-4H24V680h4v-4h4z"/>

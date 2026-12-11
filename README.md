@@ -76,6 +76,9 @@ SAMPLE_004	0
 
 Start from [trait_info_example.tsv](trait_info_example.tsv) and replace the
 example rows with your own samples and labels. TSV, CSV and TXT are supported.
+Missing labels (including `NA`), duplicate sample IDs and ambiguous filename
+matches are rejected. Only explicit sex-label aliases such as `M` / `male` and
+`F` / `female` are normalized; other labels are preserved.
 Use sample IDs that occur unambiguously in the read filenames, such as
 `SAMPLE_001_R1.fastq.gz` and `SAMPLE_001_R2.fastq.gz`. The input directory scanner
 accepts `.fastq`, `.fq` and their gzipped versions.
@@ -96,7 +99,8 @@ Replace the input paths below with your reads and trait table:
 Repeat `--input-dir` for multiple read directories. BiTUGA creates `metadata.tsv`
 in the output directory if it is missing. To prepare and inspect the sample-to-read
 assignments before a full run, add `--make-metadata-only` to the command above.
-An existing metadata table can be supplied with `--metadata`.
+An existing metadata table can be supplied with `--metadata`. The pipeline validates
+it and uses a run-local `metadata.normalized.tsv`; your source table is preserved.
 
 `--mem-gb` limits KMC memory; it is not a memory cap for the entire pipeline.
 Adjust resources to the size of your study.
@@ -109,17 +113,17 @@ Look inside the directory passed to `--out-dir`:
 |---|---|
 | `results/significant_unitigs.fa` | Unitig sequences passing the selected significance criteria |
 | `results/statistics/` | Association results, per-group counts and prevalence, p-values, correction summaries and q-values where applicable |
-| `results/unitig_presence.tsv` | Unitig presence across samples |
+| `results/unitig_presence.tsv` | Carrier counts for each unitig in each trait group |
 | `results/unitigs.fa` | Assembled unitigs |
 | `results/candidate_kmers.fasta` | K-mers retained for assembly |
 | `results/statistics/plots/` | Diagnostic plots for k-mers, unitig lengths, p-values and the pipeline funnel |
 | `logging/` | Commands, settings and pass logs |
 | `metadata.tsv` | Generated sample, trait and input-file metadata |
 
-**Check the significance mode used in your run.** The default `--fdr auto`
-uses Benjamini–Hochberg (BH) when feasible and otherwise falls back to a raw
-p-value threshold. Use `--fdr bh` to require BH correction explicitly. The
-resolved mode is recorded in the association statistics and logs.
+**Benjamini–Hochberg correction is the default (`--fdr bh`).** The legacy
+`--fdr auto` option now also uses BH and never falls back to raw p-values.
+Uncorrected, exploratory selection requires an explicit `--fdr none`.
+The resolved mode is recorded in the association statistics and logs.
 
 ## Settings and reruns
 
@@ -132,7 +136,7 @@ options.
 | `--ci` / `--cx` | KMC count limits: `2` / `4294967295` |
 | `--prev-min` / `--prev-max` | Global k-mer prevalence; adaptive by default, static baseline `0.25` / `0.75` |
 | `--group-contrast` | Keep k-mers present in ≥50% of one group and ≤30% of the other |
-| `--fdr` | `auto`, `bh`, `storey` or `none`; default `auto` |
+| `--fdr` | `bh` (default), `auto` (alias for BH), `storey` or `none` |
 | `--fdr-alpha` | FDR threshold: `0.05` |
 | `--raw-p-threshold` | Raw p-value threshold when FDR is not used: `0.01` |
 | `--query-split-size` | MiniMatcher read batch size: `262144` |
@@ -171,7 +175,7 @@ Pass V filters unitigs before testing. Its static global prevalence bounds are
 `--adaptive-fisher-prev`.
 
 Correction modes are `bh` (Benjamini–Hochberg), `storey` (Storey q-values),
-`none` (raw p-values), and `auto` (BH if feasible, otherwise raw p-values).
+`none` (explicit exploratory raw p-values), and `auto` (alias for BH).
 Raw p-value selection does not control the false discovery rate. Thresholds
 apply to the unitigs retained for testing.
 
@@ -188,11 +192,25 @@ are powers of two from `65536` to `524288`. Replicated seeds can be capped with
 threads each. Each concurrent sample needs its own memory and temporary disk
 space. The matcher thread budget excludes postprocessing and input/output work.
 
-Completed passes are tracked by checkpoints. After changing parameters, restart
-from the earliest affected pass using `--start-pass`; the preceding passes must
-have valid outputs and checkpoints. Selected and downstream outputs are cleared,
-so keep a separate output directory if you need to retain the previous results.
-Use `--end-pass` to stop after a specific pass.
+Completed passes are tracked by checkpoints and `logging/run_state.json`.
+Before reusing them, BiTUGA checks the metadata, read-file paths, sizes and
+modification/change timestamps, pipeline code, native binaries and analysis
+parameters. Read contents are not fully hashed. A mismatch stops the run and
+reports the earliest pass to restart with `--start-pass`; unchanged preceding
+passes must still have their outputs and checkpoints. Repeat the original
+analysis options when resuming.
+
+Changing inputs or upgrading the pipeline requires a restart from Pass I.
+Older checkpoints without a run-state manifest also require `--start-pass 1`.
+If the trait table changed, regenerate metadata with `--make-metadata` first
+(for example using `--make-metadata --make-metadata-only` with the original input
+arguments), then restart from Pass I. The new strict input checks may reject
+previously accepted ambiguous or missing labels.
+
+Selected and downstream outputs are cleared on an explicit restart. Keep a
+separate output directory to retain previous results. A failed pass is never
+marked complete; group-specific FASTAs are refreshed even when a rerun finds
+no significant unitigs. Use `--end-pass` to stop after a specific pass.
 
 Under SLURM, `SLURM_MEM_PER_NODE` is typically in MB. Convert it before passing
 it to `--mem-gb`, for example `--mem-gb $((SLURM_MEM_PER_NODE/1024))`.

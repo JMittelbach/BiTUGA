@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Dict, Tuple, List
 from datetime import datetime
 from fdr_5 import benjamini_hochberg, storey_qvalues
+from metadata_io import read_metadata_table
 
 
 class Logger:
@@ -61,39 +62,16 @@ def build_fisher_lookup(n1: int, n2: int) -> Dict[Tuple[int, int], float]:
 
 
 def read_metadata(meta_path: Path, trait1_arg: str, trait2_arg: str):
-    with meta_path.open("r") as fh:
-        header = fh.readline().rstrip("\n")
-        if not header:
-            raise SystemExit("metadata file is empty")
-        cols = header.split("\t")
-        idx_sample = cols.index("sample_id")
-        idx_trait = cols.index("trait")
-        sample_to_trait = {}
-        traits = set()
-        for line in fh:
-            line = line.rstrip("\n")
-            if not line:
-                continue
-            parts = line.split("\t")
-            sid = parts[idx_sample]
-            tr = parts[idx_trait]
-            if sid in sample_to_trait and sample_to_trait[sid] != tr:
-                raise SystemExit(f"sample_id {sid} has inconsistent traits in metadata")
-            sample_to_trait[sid] = tr
-            traits.add(tr)
-    if trait1_arg and trait2_arg:
-        trait1 = trait1_arg
-        trait2 = trait2_arg
+    _, samples, traits = read_metadata_table(meta_path)
+    if trait1_arg or trait2_arg:
+        if not trait1_arg or not trait2_arg or set((trait1_arg, trait2_arg)) != set(traits):
+            raise SystemExit('--trait1 and --trait2 must name the two metadata groups')
+        trait1, trait2 = trait1_arg, trait2_arg
     else:
-        if len(traits) != 2:
-            raise SystemExit(f"expected exactly 2 distinct traits in metadata, found {len(traits)}: {sorted(traits)}")
-        trait1, trait2 = sorted(traits)
-    n1 = sum(1 for t in sample_to_trait.values() if t == trait1)
-    n2 = sum(1 for t in sample_to_trait.values() if t == trait2)
-    total = len(sample_to_trait)
-    if n1 == 0 or n2 == 0:
-        raise SystemExit(f"one of the traits has zero individuals: {trait1}={n1}, {trait2}={n2}")
-    return trait1, trait2, n1, n2, total
+        trait1, trait2 = traits
+    n1 = sum(info['trait'] == trait1 for info in samples.values())
+    n2 = sum(info['trait'] == trait2 for info in samples.values())
+    return trait1, trait2, n1, n2, n1 + n2
 
 
 def main():
@@ -110,10 +88,10 @@ def main():
     parser.add_argument("--adaptive-prev-thresholds", dest="adaptive_prev_thresholds", choices=["auto", "off"], help=argparse.SUPPRESS)
     parser.add_argument("--min-delta-prev", type=float, default=0.0, help="Minimum absolute prevalence difference to test a unitig (default: 0.0).")
     parser.add_argument("--alpha", type=float, default=0.05, help="FDR level for BH correction (default: 0.05).")
-    parser.add_argument("--fdr", choices=["auto", "bh", "storey", "none"], default="auto",
-                        help="Multiple testing: auto (default) chooses BH if feasible, otherwise raw p; 'bh' forces BH; 'storey' uses Storey q-values; 'none' uses raw p threshold.")
-    parser.add_argument("--sig-mode", dest="fdr", help=argparse.SUPPRESS)
-    parser.add_argument("--p-threshold", type=float, default=0.01, help="p-value threshold used when fdr=none or auto falls back (default: 0.01).")
+    parser.add_argument("--fdr", choices=["auto", "bh", "storey", "none"], default="bh",
+                        help="Multiple testing: bh (default); auto is a compatibility alias for bh; storey uses q-values; none explicitly selects exploratory raw p-values.")
+    parser.add_argument("--sig-mode", dest="fdr", default=argparse.SUPPRESS, choices=["auto", "bh", "storey", "none"], help=argparse.SUPPRESS)
+    parser.add_argument("--p-threshold", type=float, default=0.01, help="Exploratory p-value threshold used only when fdr=none (default: 0.01).")
     parser.add_argument("--hist-bins", type=int, default=200, help="Number of bins for p-value and adjusted/q-value histograms (default: 200).")
     args = parser.parse_args()
 
@@ -192,9 +170,8 @@ def main():
         logger.close()
         raise SystemExit(1)
 
-    logger.log("Building Fisher lookup table")
-    lookup = build_fisher_lookup(n1, n2)
-    logger.log(f"Lookup size: {len(lookup)} combinations")
+    # Cache only tables observed in the input, rather than all (n1+1)*(n2+1) tables.
+    lookup = {}
 
     stats_rows: List[dict] = []
     tested_indices: List[int] = []
@@ -215,24 +192,32 @@ def main():
             logger.log("unitig_presence.tsv is empty", level="ERROR")
             logger.close()
             raise SystemExit(1)
+        columns = header.rstrip('\n').split('\t')
+        if columns != ['unitig', trait1, trait2] and columns != ['unitig', trait2, trait1]:
+            raise SystemExit(f'Presence header must contain unitig and groups {trait1!r}, {trait2!r}')
+        idx_a, idx_c = columns.index(trait1), columns.index(trait2)
+        seen = set()
         line_no = 1
         for line in fin:
             line_no += 1
             line = line.strip()
             if not line:
                 continue
-            parts = line.split()
-            if len(parts) < 3:
-                logger.log(f"skipping malformed line {line_no} in {presence_path}", level="WARN")
-                continue
+            parts = line.split("\t")
+            if len(parts) != 3:
+                raise SystemExit(f"Malformed presence row {line_no}")
             unitig_id = parts[0]
             try:
-                a = int(parts[1])
-                c = int(parts[2])
+                a = int(parts[idx_a])
+                c = int(parts[idx_c])
             except ValueError:
-                logger.log(f"non-integer counts in line {line_no}, skipping", level="WARN")
-                continue
+                raise SystemExit(f"Non-integer presence counts in row {line_no}")
 
+            if not (0 <= a <= n1 and 0 <= c <= n2):
+                raise SystemExit(f'Presence counts outside group sizes in row {line_no}: {a}, {c}')
+            if unitig_id in seen:
+                raise SystemExit(f'Duplicate unitig ID: {unitig_id}')
+            seen.add(unitig_id)
             total_carriers = a + c
             prev1 = a / n1 if n1 > 0 else math.nan
             prev2 = c / n2 if n2 > 0 else math.nan
@@ -289,6 +274,8 @@ def main():
                 "p_adj": math.nan,
             }
             if test_flag:
+                if (a, c) not in lookup:
+                    lookup[(a, c)] = fisher_two_sided(a, n1-a, c, n2-c)
                 p = lookup[(a, c)]
                 row["p_value"] = p
                 tested_indices.append(len(stats_rows))
@@ -309,9 +296,9 @@ def main():
     p_threshold = args.p_threshold
     p_min_extreme = fisher_two_sided(n1, 0, 0, n2)
     alpha_over_m = alpha / n_tested if n_tested > 0 else math.nan
-    bh_feasible = n_tested > 0 and p_min_extreme <= alpha_over_m
+    logger.log(f"Fisher tables evaluated: {len(lookup)}")
 
-    if mode == "bh":
+    if mode in ("bh", "auto"):
         use_fdr = True
         use_storey = False
     elif mode == "storey":
@@ -321,11 +308,14 @@ def main():
         use_fdr = False
         use_storey = False
     else:
-        use_fdr = bh_feasible
-        use_storey = False
+        raise SystemExit(f"Unknown significance mode: {mode}")
 
     mode_resolved = "storey" if use_storey else ("BH" if use_fdr else "raw")
-    logger.log(f"Multiple testing mode resolved: mode_arg={mode} -> {mode_resolved}; bh_feasible={bh_feasible} (p_min_extreme={p_min_extreme:.3g}, alpha_over_m={alpha_over_m if not math.isnan(alpha_over_m) else 'NA'})")
+    logger.log(f"Multiple testing mode resolved: mode_arg={mode} -> {mode_resolved}")
+    if mode == 'auto':
+        logger.log('auto now always uses BH; raw p-values require explicit --fdr none')
+    if not use_fdr:
+        logger.log('EXPLORATORY: raw p-values; no multiple-testing correction', level='WARN')
 
     adj_label = "q_value" if use_storey else ("p_adj" if use_fdr else None)
 
@@ -432,7 +422,7 @@ def main():
 
     p_min_extreme = fisher_two_sided(n1, 0, 0, n2)
     alpha_over_m = alpha / n_tested if n_tested > 0 else math.nan
-    bh_can_be_significant = use_fdr and n_tested > 0 and p_min_extreme <= alpha_over_m
+    bh_can_be_significant = any(q <= alpha for q in benjamini_hochberg(p_values))
 
     with summary_path.open("w") as fout:
         fout.write(f"total_unitigs\t{n_total}\n")
@@ -514,7 +504,7 @@ def main():
                 if isinstance(x, float) and math.isnan(x):
                     return "NA"
                 if isinstance(x, float):
-                    return f"{x:.6g}"
+                    return f"{x:.17g}"
                 return str(x)
             bias_label = row["bias"]
             if bias_label == "trait1":

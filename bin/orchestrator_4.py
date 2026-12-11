@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 from sample_jobs import run_pipeline, run_sample_jobs
+from metadata_io import read_metadata_table, write_metadata
 from collections import Counter
 from pathlib import Path
 from datetime import datetime
@@ -81,29 +82,8 @@ def parse_args():
     return p.parse_args()
 
 def load_metadata(meta_path: Path):
-    samples = {}
-    traits = set()
-    with meta_path.open("r", encoding="utf-8") as fh:
-        header = fh.readline()
-        cols = [c.strip() for c in header.rstrip("\n").split("\t")]
-        idx_path = cols.index("path")
-        idx_sample = cols.index("sample_id")
-        idx_trait = cols.index("trait")
-        for line in fh:
-            if not line.strip():
-                continue
-            parts = line.rstrip("\n").split("\t")
-            if len(parts) <= max(idx_path, idx_sample, idx_trait):
-                continue
-            p = parts[idx_path].strip()
-            sid = parts[idx_sample].strip()
-            tr = parts[idx_trait].strip()
-            if not sid or not p or not tr:
-                continue
-            samples.setdefault(sid, {"trait": tr, "paths": []})
-            samples[sid]["paths"].append(p)
-            traits.add(tr)
-    return samples, sorted(traits)
+    _, samples, traits = read_metadata_table(meta_path)
+    return samples, traits
 
 def parse_unitig_stats(stats_path: Path):
     if not stats_path.is_file():
@@ -723,6 +703,8 @@ def main():
             "--long-min-segment", str(args.long_min_segment),
             "--min-bridging-pairs", str(args.min_bridging_pairs),
         ]
+        if not paired:
+            base_cmd_post.append("--single-end")
         if args.full_gapless_long:
             base_cmd_post.append("--full-gapless-long")
 
@@ -731,7 +713,7 @@ def main():
             "--threads", str(threads_eff),
             "--query_split_size", str(args.query_split_size),
             "--reverse_complement", args.reverse_complement,
-            "--display", "q.seqlen q.read_pairs",
+            "--display", "q.seqlen q.read_pairs" if paired else "q.seqlen",
             "--kmer_length", str(args.kmer_length),
             "--minimum_mem_length", str(args.min_mem_length),
         ]
@@ -773,10 +755,13 @@ def main():
 
     log("[MERGE] START", to_main=True)
 
+    merge_metadata = matcher_dir / "metadata.normalized.tsv"
+    rows, _, _ = read_metadata_table(meta_path)
+    write_metadata(merge_metadata, rows)
     cmd_merge = [
         str(orchestrator_root / "bin" / "merge_matches"),
         "--indir", str(matcher_dir),
-        "--metadata", str(meta_path),
+        "--metadata", str(merge_metadata),
         "--out", str(presence_table),
         "--stats", str(matches_stats),
         "--unitig-stats", str(unitig_stats_path),

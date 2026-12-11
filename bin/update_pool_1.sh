@@ -36,6 +36,6 @@ fi
 TMP="${POOL}_tmp"
 KMCT_THREADS=()
 [[ -n "${THREADS}" ]] && KMCT_THREADS+=("-t${THREADS}")
-"${KMCT}" "${KMCT_THREADS[@]}" simple "${POOL}" "${SAMPLE_DB}" union "${TMP}"
+"${KMCT}" "${KMCT_THREADS[@]}" simple "${POOL}" "${SAMPLE_DB}" union "${TMP}" -cs4294967295
 mv "${TMP}.kmc_pre" "${POOL}.kmc_pre"
 mv "${TMP}.kmc_suf" "${POOL}.kmc_suf"

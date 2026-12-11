@@ -5,6 +5,8 @@ import argparse
 from pathlib import Path
 from datetime import datetime
 import math
+import tempfile
+from metadata_io import safe_component
 
 
 class Logger:
@@ -49,6 +51,8 @@ def parse_stats(detailed_path: Path, min_output_delta: float, use_fdr: bool, alp
         prev2_col = prev_cols[1]
         trait1 = prev1_col[len("prev_"):]
         trait2 = prev2_col[len("prev_"):]
+        safe_component(trait1, "trait label")
+        safe_component(trait2, "trait label")
 
         count1_col = "count_" + trait1
         count2_col = "count_" + trait2
@@ -64,6 +68,8 @@ def parse_stats(detailed_path: Path, min_output_delta: float, use_fdr: bool, alp
         idx_bias = col_idx["bias"]
         use_storey = "q_value" in col_idx
         fdr_available = "q_value" in col_idx or "p_adj" in col_idx
+        if use_fdr and not fdr_available:
+            raise SystemExit('Adjusted p-values missing; use --no-fdr explicitly for exploratory raw p-values')
         if use_fdr and fdr_available:
             adj_col = "q_value" if use_storey else "p_adj"
             idx_adj = col_idx[adj_col]
@@ -166,8 +172,8 @@ def main():
     parser.add_argument("--stats-detailed", default=None, help="Path to unitig_association_details.tsv (default: <root>/results/statistics/unitig_association_details.tsv; legacy: unitig_fishers_detailed.tsv).")
     parser.add_argument("--min-bias-prev", type=float, default=0.0, help="Minimum required delta_prev for FASTA output (default: 0.0).")
     parser.add_argument("--alpha", type=float, default=0.05, help="FDR level when BH is used (default: 0.05).")
-    parser.add_argument("--no-fdr", action="store_true", help="Disable FDR correction and filter by raw p-values (stored in p_adj).")
-    parser.add_argument("--p-threshold", type=float, default=0.05, help="p-value threshold used when --no-fdr is set (default: 0.05).")
+    parser.add_argument("--no-fdr", action="store_true", help="Explicitly select exploratory raw p-values (no FDR control).")
+    parser.add_argument("--p-threshold", type=float, default=0.01, help="Exploratory p-value threshold used with --no-fdr (default: 0.01).")
     parser.add_argument("--split-by-bias", action="store_true", help="Write separate FASTA files per biased trait.")
     args = parser.parse_args()
 
@@ -236,13 +242,6 @@ def main():
     logger.log(f"Biased towards {trait1}: {len(by_bias_t1)}")
     logger.log(f"Biased towards {trait2}: {len(by_bias_t2)}")
 
-    if n_sig == 0:
-        out_global = results_dir / "significant_unitigs.fa"
-        out_global.open("w").close()
-        logger.log(f"No significant unitigs; wrote empty FASTA to {out_global}")
-        logger.close()
-        return
-
     out_global = results_dir / "significant_unitigs.fa"
     out_t1 = results_dir / f"significant_unitigs_{trait1}.fa"
     out_t2 = results_dir / f"significant_unitigs_{trait2}.fa"
@@ -256,41 +255,34 @@ def main():
         if uid in needed:
             seq_map[uid] = seq
 
-    f_global = out_global.open("w")
-    f_t1 = out_t1.open("w") if args.split_by_bias else None
-    f_t2 = out_t2.open("w") if args.split_by_bias else None
-
-    written_global = 0
-    written_t1 = 0
-    written_t2 = 0
-
-    for uid, (count1, count2, q, bias) in sorted_uids:
-        seq = seq_map.get(uid)
-        if seq is None:
-            continue
-        q_str = f"{q:.6g}"
-        c1_str = str(count1)
-        c2_str = str(count2)
-        new_header = f">{uid} {trait1}={c1_str} {trait2}={c2_str} {stat_label}={q_str}"
-        f_global.write(new_header + "\n")
-        f_global.write(seq + "\n")
-        written_global += 1
-
-        if args.split_by_bias:
-            if uid in by_bias_t1 and f_t1 is not None:
-                f_t1.write(new_header + "\n")
-                f_t1.write(seq + "\n")
-                written_t1 += 1
-            elif uid in by_bias_t2 and f_t2 is not None:
-                f_t2.write(new_header + "\n")
-                f_t2.write(seq + "\n")
-                written_t2 += 1
-
-    f_global.close()
-    if f_t1 is not None:
-        f_t1.close()
-    if f_t2 is not None:
-        f_t2.close()
+    missing = needed - seq_map.keys()
+    if missing:
+        raise SystemExit(f'Significant unitigs missing from FASTA: {sorted(missing)[:10]}')
+    written_global = written_t1 = written_t2 = 0
+    # Stage a complete new output set, including empty FASTAs, before publication.
+    with tempfile.TemporaryDirectory(prefix='.significant-unitigs-', dir=results_dir) as temporary:
+        staging = Path(temporary)
+        targets = [out_global] + ([out_t1, out_t2] if args.split_by_bias else [])
+        handles = {target: (staging / target.name).open('w') for target in targets}
+        try:
+            for uid, (count1, count2, q, bias) in sorted_uids:
+                record = f'>{uid} {trait1}={count1} {trait2}={count2} {stat_label}={q:.17g}\n{seq_map[uid]}\n'
+                handles[out_global].write(record)
+                written_global += 1
+                if args.split_by_bias and uid in by_bias_t1:
+                    handles[out_t1].write(record)
+                    written_t1 += 1
+                elif args.split_by_bias and uid in by_bias_t2:
+                    handles[out_t2].write(record)
+                    written_t2 += 1
+        finally:
+            for handle in handles.values():
+                handle.close()
+        for obsolete in results_dir.glob('significant_unitigs_*.fa'):
+            if obsolete not in targets:
+                obsolete.unlink()
+        for target in targets:
+            (staging / target.name).replace(target)
 
     top_n = min(10, len(sorted_uids))
     if top_n > 0:
