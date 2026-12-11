@@ -152,6 +152,8 @@ options.
 | `--fdr-alpha` | FDR threshold: `0.05` |
 | `--raw-p-threshold` | Raw p-value threshold when FDR is not used: `0.01` |
 | `--query-split-size` | MiniMatcher read batch size: `262144` |
+| `--read-layout` | Read layout: `auto`, `single`, or `paired` |
+| `--group-jobs` | Concurrent trait groups in Pass I: `1` (optional: `2`) |
 | `--sample-jobs` | Concurrent samples in Pass IV: `1` |
 | `--start-pass` / `--end-pass` | Run a subset of passes, numbered `0`–`5` (metadata is Pass 0) |
 
@@ -195,6 +197,17 @@ apply to the unitigs retained for testing.
 
 <details>
 <summary>Resource tuning and restarting a run</summary>
+
+For Pass I, `--group-jobs 2 --threads 16 --mem-gb 16` runs both groups
+concurrently with eight threads and an 8 GB KMC counting budget per group.
+The default is `--group-jobs 1`. Samples within a group remain sequential;
+each group writes its own pool and `logging/build_pooled_kmc_files.<trait>.log`.
+Thread and memory budgets are divided using integer division (unused remainders
+are not assigned); both budgets must be at least the number of group jobs.
+KMC memory limits do not impose a hard total-RAM cap on pool unions or other
+processes. Failure in either group cancels both groups' remaining work and
+prevents statistics aggregation and a successful Pass I checkpoint. The main
+log combines completed group logs in deterministic order for statistics parsing.
 
 For Pass IV, reduce `--query-split-size` if memory is tight; typical batch sizes
 are powers of two from `65536` to `524288`. Replicated seeds can be capped with

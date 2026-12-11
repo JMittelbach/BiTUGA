@@ -54,6 +54,7 @@ Usage:
     [--kmc-bin <dir>] \
     [--k <int>] [--ci <int>] [--cx <int>] \
     [--threads <int>] [--mem-gb <int>] \
+    [--group-jobs <1|2>] [--read-layout auto|single|paired] \
     [--sample-jobs <int>] [--nt-threads <int>] \
     [--prev-min <float>] [--prev-max <float>] \
     [--group-min <float>] [--group-max <float>] \
@@ -88,6 +89,16 @@ Argument groups:
     --k <int>             31                k-mer length
     --ci <int>            2                 KMC min counter (min enforced: 2)
     --cx <int>            4294967295        KMC max counter
+    --group-jobs <1|2>    1                 Concurrent trait pools; divide threads and KMC memory between groups
+
+  Pass I parallel execution (opt-in):
+    --group-jobs 2 runs both groups concurrently, with one sample per group.
+    Per group: floor(threads/group-jobs) threads and floor(mem-gb/group-jobs)
+    GB for KMC. Both budgets must be at least group-jobs; odd remainders are
+    unused. Each group updates only its own pool and has its own log.
+    A failure cancels the other group, including KMC descendants, and prevents
+    statistics aggregation and the success checkpoint. RAM limits apply to
+    KMC counting, not a hard limit on all processes or kmc_tools unions.
 
   Step II — k-mer selection:
     --prev-min <float>    0.25              Global min prevalence (overrides adaptive)
@@ -182,6 +193,7 @@ METADATA_SET="0"
 NT_THREADS=""
 P4_SAMPLE_JOBS="1"
 READ_LAYOUT="auto"
+GROUP_JOBS="1"
 P4_CARRIER=""
 P4_ANCHOR=""
 P4_QSPLIT=""
@@ -297,6 +309,7 @@ while [[ $# -gt 0 ]]; do
     --cx)       CX="$2"; shift 2;;
     --threads)  THREADS="$2"; shift 2;;
     --mem-gb)   MEM_GB="$2"; shift 2;;
+    --group-jobs) GROUP_JOBS="$2"; shift 2;;
     --prev-min) PREV_MIN="$2"; shift 2;;
     --prev-max) PREV_MAX="$2"; shift 2;;
     --adaptive-prev|--adaptive-prev-thresholds) ADAPTIVE_MODE="$2"; shift 2;;
@@ -389,6 +402,10 @@ if [[ -n "${MEM_GB}" ]]; then
     echo "[ERR] If you pass SLURM_MEM_PER_NODE, convert MB to GB first (e.g. --mem-gb \$((SLURM_MEM_PER_NODE/1024)))." >&2
     exit 1
   fi
+fi
+if ! [[ "${GROUP_JOBS}" =~ ^[12]$ ]] || (( ${THREADS:-12} < GROUP_JOBS || ${MEM_GB:-16} < GROUP_JOBS )); then
+  echo "[ERR] --group-jobs must be 1 or 2; threads and mem-gb must each be >= group-jobs" >&2
+  exit 1
 fi
 [[ -n "${P4_QSPLIT}"  ]] && validate_int_min "query-split-size" "${P4_QSPLIT}" 1
 [[ -n "${K}"          ]] && validate_int_min "k" "${K}" 1
@@ -799,8 +816,7 @@ ARGS_A=( "--metadata" "${METADATA}" "--outdir" "${OUTDIR}" )
 ARGS_A+=( "--ci" "${CI_EFF}" )
 [[ -n "${CX}"      ]] && ARGS_A+=( "--cx" "${CX}" )
 ARGS_A+=( "--cs" "${CS_EFF}" )
-[[ -n "${THREADS}" ]] && ARGS_A+=( "--threads" "${THREADS}" )
-[[ -n "${MEM_GB}"  ]] && ARGS_A+=( "--mem-gb" "${MEM_GB}" )
+ARGS_A+=( "--threads" "${THREADS_EFF}" "--mem-gb" "${MEM_EFF}" "--group-jobs" "${GROUP_JOBS}" )
 [[ -n "${KMC_BIN}" ]] && ARGS_A+=( "--kmc-bin" "${KMC_BIN}" )
 
 PASS1_MARK="$(mark_path 1)"
