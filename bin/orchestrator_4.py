@@ -11,6 +11,7 @@ import threading
 import time
 from sample_jobs import run_pipeline, run_sample_jobs
 from metadata_io import read_metadata_table, write_metadata
+from read_layout import resolve_samples
 from collections import Counter
 from pathlib import Path
 from datetime import datetime
@@ -51,6 +52,8 @@ def parse_args():
     p.add_argument("--sample-jobs", type=int, default=1,
                    help="Concurrent samples (default 1); share --threads between matchers. "
                         "Each sample also runs one postprocessor and needs its own RAM.")
+    p.add_argument("--read-layout", choices=("auto", "single", "paired"), default="auto",
+                   help="Auto recognizes complete named mate pairs; ambiguous files require an explicit layout.")
     p.add_argument("--carrier-threshold", type=int, default=3)
     p.add_argument("--min-carrier", dest="carrier_threshold", type=int, help=argparse.SUPPRESS)
     p.add_argument("--anchor-bp", type=int, default=12)
@@ -568,18 +571,15 @@ def main():
     samples, traits = load_metadata(meta_path)
     n_samples = len(samples)
     trait_counts = {}
-    all_even = True
+    try:
+        resolve_samples(samples, args.read_layout)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     for sid, info in samples.items():
-        n = len(info["paths"])
-        if n % 2 != 0:
-            all_even = False
         trait_counts[info["trait"]] = trait_counts.get(info["trait"], 0) + 1
     trait0, trait1 = ordered_traits_from_counts(Counter(trait_counts))
-
-    if all_even:
-        mode_global = "paired-end (auto, all samples have even #FASTQ)"
-    else:
-        mode_global = "mixed"
+    layouts = {"paired" if info["paired"] else "single" for info in samples.values()}
+    mode_global = ", ".join(sorted(layouts))
 
     log("=== UNITIG MATCHING START ===", to_main=True)
     log(f"METADATA\t{meta_path.name}", to_main=True)
@@ -680,7 +680,7 @@ def main():
 
         present_bin = matcher_dir / f"{sid}.present_unitigs.bin"
 
-        paired = (n_fastq % 2 == 0 and n_fastq >= 2)
+        paired = info["paired"]
 
         base_cmd_post = [
             str(root_dir / "bin" / "postprocess_minimatcher"),

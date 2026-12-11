@@ -1104,9 +1104,15 @@ static void iterate_over_queryfiles_generic(
       const bool store_header
         = guide_params.display_options_get().q_seqid_display();
       const uint8_t padding_char = ref_multiseq->padding_char_get() - 1;
+      const bool fasta_input = gttl_likely_fasta_format(query_files[0]);
+      for (const auto &file : query_files)
+      {
+        const bool fasta = gttl_likely_fasta_format(file);
+        if ((read_pairs_option && fasta) || fasta != fasta_input)
+          throw std::runtime_error("Query files must share a format; paired input requires FASTQ");
+      }
       if (guide_params.number_of_threads_get() == 1)
       {
-        const size_t step = read_pairs_option ? 2 : 1;
         constexpr const bool grant_owner_ship = true;
         const size_t max_num_sequences
           = guide_params.query_split_size_get() == 0
@@ -1118,65 +1124,20 @@ static void iterate_over_queryfiles_generic(
           log_vector_show(out_fp,log_vector);
           log_vector->clear();
         }
-        for (size_t qfidx = 0; qfidx < query_files.size(); qfidx += step)
-        {
-          if (read_pairs_option)
-          {
-            for (size_t this_idx = qfidx; this_idx < qfidx + step; this_idx++)
-            {
-              if (gttl_likely_fasta_format(query_files[this_idx]))
-              {
-                throw std::format("the fasta file {} cannot be processed with "
-                                  "the option --read_pairs",
-                                  query_files[this_idx]);
-              }
-            }
-            constexpr const bool fastq_paired = true;
-            const std::vector<std::string>
-              paired_files{query_files[qfidx], query_files[qfidx+1]};
-            match_query_against_reference
-                <GttlFastQGenerator<buf_size>,
-                 fastq_paired,
-                 RefHashedQgrams,
-                 store_seeds,
-                 use_diagonal_encoder>
-                (out_fp,
-                 paired_files,
-                 var_ref_idx,
-                 rhqg,
-                 guide_params,
-                 store_header,
-                 max_num_sequences,
-                 padding_char,
-                 grant_owner_ship);
-          } else
-          {
-            constexpr const bool fastq_paired = false;
-            const std::vector<std::string> query_inputfiles{query_files[qfidx]};
-            (gttl_likely_fasta_format(query_files[qfidx])
-              ? match_query_against_reference
-                  <GttlFastAGenerator<buf_size>,
-                   fastq_paired,
-                   RefHashedQgrams,
-                   store_seeds,
-                   use_diagonal_encoder>
-              : match_query_against_reference
-                  <GttlFastQGenerator<buf_size>,
-                   fastq_paired,
-                   RefHashedQgrams,
-                   store_seeds,
-                   use_diagonal_encoder>)
-                (out_fp,
-                 query_inputfiles,
-                 var_ref_idx,
-                 rhqg,
-                 guide_params,
-                 store_header,
-                 max_num_sequences,
-                 padding_char,
-                 grant_owner_ship);
-          }
-        }
+        // One generator preserves unique read numbers across every lane.
+        (read_pairs_option
+          ? match_query_against_reference
+              <GttlFastQGenerator<buf_size>, true, RefHashedQgrams,
+               store_seeds, use_diagonal_encoder>
+          : (gttl_likely_fasta_format(query_files[0])
+            ? match_query_against_reference
+                <GttlFastAGenerator<buf_size>, false, RefHashedQgrams,
+                 store_seeds, use_diagonal_encoder>
+            : match_query_against_reference
+                <GttlFastQGenerator<buf_size>, false, RefHashedQgrams,
+                 store_seeds, use_diagonal_encoder>))
+            (out_fp, query_files, var_ref_idx, rhqg, guide_params,
+             store_header, max_num_sequences, padding_char, grant_owner_ship);
       } else /* guide_params.number_of_threads_get() > 1 */
       {
         ThreadsOutputFiles threads_output_files("nt_mini_matcher",
@@ -1204,116 +1165,26 @@ static void iterate_over_queryfiles_generic(
           }
           log_vector->clear();
         }
-        const size_t units_to_process
-          = read_pairs_option ? (query_files.size()/2) : query_files.size();
-        // The paired generator accepts alternating R1/R2 files from multiple
-        // lanes and maintains sequence offsets across the complete stream.
-        if (guide_params.query_split_size_get() > 0 &&
-            (units_to_process == 1 || read_pairs_option))
-        {
-          assert (read_pairs_option || query_files.size() == 1);
-#define WITH_MULTISEQ_GENERATOR
-#ifdef WITH_MULTISEQ_GENERATOR
-          const size_t max_size_of_queue
-            = guide_params.thread_pool_max_size_get();
-          const size_t max_num_sequences = guide_params.query_split_size_get();
-          (read_pairs_option
+        // A single stream preserves read numbers across all lanes, with or
+        // without batching. The generator owns the query multisequences.
+        const size_t max_num_sequences
+          = guide_params.query_split_size_get() == 0
+              ? std::numeric_limits<size_t>::max()
+              : guide_params.query_split_size_get();
+        (read_pairs_option
+          ? threaded_match_query_against_reference
+              <GttlFastQGenerator<buf_size>, true, RefHashedQgrams,
+               store_seeds, use_diagonal_encoder>
+          : (fasta_input
             ? threaded_match_query_against_reference
-                <GttlFastQGenerator<buf_size>,
-                 true,
-                 RefHashedQgrams,
-                 store_seeds,
-                 use_diagonal_encoder>
-            : (gttl_likely_fasta_format(query_files[0])
-              ? threaded_match_query_against_reference
-                <GttlFastAGenerator<buf_size>,
-                 false,
-                 RefHashedQgrams,
-                 store_seeds,
-                 use_diagonal_encoder>
-              : threaded_match_query_against_reference
-                <GttlFastQGenerator<buf_size>,
-                 false,
-                 RefHashedQgrams,
-                 store_seeds,
-                 use_diagonal_encoder>))
-                (&threads_output_files,
-                 max_size_of_queue,
-                 query_files,
-                 var_ref_idx,
-                 rhqg,
-                 guide_params,
-                 store_header,
-                 max_num_sequences,
-                 padding_char);
-#else
-          /* if we have only one unit (i.e. on file or a pair of files)
-             and we have to split the queries, we create a MultiseqFactory,
-             which allows to split the input into multiple queries */
-          constexpr const uint8_t query_padding_char = UINT8_MAX-1;
-          const bool short_header = store_header;
-          GttlMultiseqFactory *multiseq_factory_ptr
-            = query_files.size() == 2
-                ? new GttlMultiseqFactory (query_files[0],
-                                           query_files[1],
-                                           0,
-                                           0,
-                                           guide_params.query_split_size_get(),
-                                           query_padding_char,
-                                           store_header,
-                                           short_header)
-                : new GttlMultiseqFactory (query_files[0],
-                                           0,
-                                           0,
-                                           guide_params.query_split_size_get(),
-                                           query_padding_char,
-                                           store_header,
-                                           short_header);
-          /* Thread the function given as third argument using the
-             Parameters which follow */
-          GttlThreadPoolVar(guide_params.number_of_threads_get(),
-                            multiseq_factory_ptr->size(),
-                            process_single_query_unit_threaded
-                              <RefHashedQgrams,
-                               store_seeds,
-                               use_diagonal_encoder>,
-                            threads_output_files.filepointers_vector_get(),
-                            rhqg,
-                            nullptr, /* =query_files, as these are in factory*/
-                            multiseq_factory_ptr,
-                            guide_params,
-                            read_pairs_option,
-                            var_ref_idx);
-          delete multiseq_factory_ptr;
-#endif
-        } else /* no batching, or multiple unpaired input files */
-        {
-          if (guide_params.number_of_threads_get() > units_to_process)
-          {
-            throw std::runtime_error(
-                    std::format(": the number of threads ({}) must not be "
-                                "larger than the number of {}query files "
-                                "({}) to process",
-                                guide_params.number_of_threads_get(),
-                                read_pairs_option ? "pairs of " : "",
-                                units_to_process));
-          }
-          /* Thread the function given as third argument using the
-             Parameters which follow */
-          GttlThreadPoolVar(guide_params.number_of_threads_get(),
-                            units_to_process,
-                            process_single_query_unit_threaded
-                               <RefHashedQgrams,
-                                store_seeds,
-                                use_diagonal_encoder>,
-                            threads_output_files.filepointers_vector_get(),
-                            rhqg,
-                            &query_files,
-                            nullptr, /* multiseq_factory_ptr */
-                            guide_params,
-                            read_pairs_option,
-                            var_ref_idx);
-        }
+                <GttlFastAGenerator<buf_size>, false, RefHashedQgrams,
+                 store_seeds, use_diagonal_encoder>
+            : threaded_match_query_against_reference
+                <GttlFastQGenerator<buf_size>, false, RefHashedQgrams,
+                 store_seeds, use_diagonal_encoder>))
+            (&threads_output_files, guide_params.thread_pool_max_size_get(),
+             query_files, var_ref_idx, rhqg, guide_params, store_header,
+             max_num_sequences, padding_char);
       }
     }
   });

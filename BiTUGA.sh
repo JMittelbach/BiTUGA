@@ -106,6 +106,7 @@ Argument groups:
     --augment-singleton-unitigs off         Keep all unitigs (no length filter, min_mem=k) and append k-length unitigs from candidate_kmers
 
   Step IV — nt_mini_matcher:
+    --read-layout        auto              auto: named R1/R2 pairs; single: independent files; paired: explicit pairs
     --sample-jobs         1                 Concurrent samples; split --nt-threads between matchers (RAM grows per sample)
     --nt-threads          (threads)         Matcher thread budget; divided by sample-jobs, max 16 per matcher
     --min-carrier         3                 Min carriers to mark unitig present (scale with expected coverage)
@@ -180,6 +181,7 @@ ENTROPY_UNITIG=""
 METADATA_SET="0"
 NT_THREADS=""
 P4_SAMPLE_JOBS="1"
+READ_LAYOUT="auto"
 P4_CARRIER=""
 P4_ANCHOR=""
 P4_QSPLIT=""
@@ -314,6 +316,7 @@ while [[ $# -gt 0 ]]; do
     --max-replicate-qry) P4_MAXREP_QRY="$2"; shift 2;;
     --nt-threads) NT_THREADS="$2"; shift 2;;
     --sample-jobs) P4_SAMPLE_JOBS="$2"; shift 2;;
+    --read-layout) READ_LAYOUT="$2"; shift 2;;
     --carrier-threshold) P4_CARRIER="$2"; shift 2;;
     --min-carrier) P4_CARRIER="$2"; shift 2;;
     --anchor-bp) P4_ANCHOR="$2"; shift 2;;
@@ -377,6 +380,7 @@ fi
 [[ -n "${THREADS}"    ]] && validate_int_min "threads" "${THREADS}" 1
 [[ -n "${NT_THREADS}" ]] && validate_int_min "nt-threads" "${NT_THREADS}" 1
 validate_int_min "sample-jobs" "${P4_SAMPLE_JOBS}" 1
+case "${READ_LAYOUT}" in auto|single|paired) ;; *) echo "[ERR] --read-layout must be auto, single or paired" >&2; exit 1;; esac
 if [[ -n "${MEM_GB}" ]]; then
   validate_int_min "mem-gb" "${MEM_GB}" 1
   if (( MEM_GB > 1024 )); then
@@ -688,6 +692,7 @@ STATE_CMD+=( --setting 2 entropy "${ENTROPY_KMER}" )
 STATE_CMD+=( --setting 2 homopolymer_off "${HOMO_OFF}" )
 STATE_CMD+=( --setting 2 homopolymer_frac "${HOMO_FRAC}" )
 STATE_CMD+=( --setting 3 augment_singletons "${P4_AUG_SINGLE}" )
+STATE_CMD+=( --setting 4 read_layout "${READ_LAYOUT}" )
 STATE_CMD+=( --setting 4 p4_carrier "${P4_CARRIER}" )
 STATE_CMD+=( --setting 4 p4_anchor "${P4_ANCHOR}" )
 STATE_CMD+=( --setting 4 p4_qsplit "${P4_QSPLIT}" )
@@ -717,6 +722,7 @@ STATE_CMD+=( --setting 5 fish_alpha "${FISH_ALPHA}" )
 STATE_CMD+=( --setting 5 fish_sig_mode "${FISH_SIG_MODE}" )
 STATE_CMD+=( --setting 5 fish_pthr "${FISH_PTHR}" )
 STATE_CMD+=( --setting 5 fish_split "${FISH_SPLIT}" )
+python3 "${ROOT_DIR}/bin/read_layout.py" --metadata "${METADATA}" --read-layout "${READ_LAYOUT}"
 "${STATE_CMD[@]}"
 if [[ "${START_PASS}" -gt 0 ]]; then
   for ((p=START_PASS; p<=5; p++)); do
@@ -925,7 +931,7 @@ else
 fi
 
 CMD_P4=( python3 "${PASS4_BIN}" --outdir "${OUTDIR}" --metadata "${METADATA}" --threads "${NT_THREADS_EFF}" )
-CMD_P4+=( --sample-jobs "${P4_SAMPLE_JOBS}" )
+CMD_P4+=( --sample-jobs "${P4_SAMPLE_JOBS}" --read-layout "${READ_LAYOUT}" )
 [[ -n "${P4_CARRIER}"    ]] && CMD_P4+=( "--carrier-threshold" "${P4_CARRIER}" )
 [[ -n "${P4_ANCHOR}"     ]] && CMD_P4+=( "--anchor-bp" "${P4_ANCHOR}" )
 CMD_P4+=( "--query-split-size" "${P4_QSPLIT_EFF}" )

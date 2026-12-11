@@ -175,7 +175,7 @@ class EntrypointTests(unittest.TestCase):
                 rows.append(f'{file}\t{sid}\t{trait}\n')
         self.meta.write_text(''.join(rows))
         # Also exercises --metadata without --input-dir on macOS Bash 3.2.
-        self.cmd=['bash',self.repo/'BiTUGA.sh','--metadata',self.meta,'--out-dir',self.out,'--skip-plots']
+        self.cmd=['bash',self.repo/'BiTUGA.sh','--metadata',self.meta,'--out-dir',self.out,'--skip-plots','--read-layout','single']
         initial=command(self.cmd+['--end-pass','0'])
         self.assertEqual(initial.returncode,0,initial.stdout+initial.stderr)
         results=self.out/'results';stats=results/'statistics';stats.mkdir(parents=True,exist_ok=True)

@@ -102,6 +102,18 @@ assignments before a full run, add `--make-metadata-only` to the command above.
 An existing metadata table can be supplied with `--metadata`. The pipeline validates
 it and uses a run-local `metadata.normalized.tsv`; your source table is preserved.
 
+Read layout defaults to `--read-layout auto`: a single file without a mate suffix
+is single-end; complete `_R1`/`_R2` or `_1`/`_2` FASTQ pairs are paired-end.
+Lane/chunk suffixes such as `_R1_001` are supported. Named pairs must share a
+directory and matching filename stem; metadata row order does not matter.
+Missing mates and ambiguous multiple files stop the run before Pass I.
+For multiple independent single-end lanes, set `--read-layout single`.
+For nonstandard paired filenames, set `--read-layout paired` and list files in
+consecutive R1,R2 order per lane in metadata. The first 100 FASTQ records of each
+pair are checked for matching read IDs and mate orientation; this is a bounded
+preflight, not a full-file integrity check. Interleaved FASTQs are not supported.
+
+
 `--mem-gb` limits KMC memory; it is not a memory cap for the entire pipeline.
 Adjust resources to the size of your study.
 
