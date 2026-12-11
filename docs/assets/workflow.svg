@@ -29,7 +29,7 @@
 <text x="716" y="185" class="tool">BCALM</text>
 <text x="944" y="185" class="number">III</text>
 <text x="716" y="222" class="body">Join overlapping k-mers</text>
-<text x="716" y="250" class="body">Filter assembled sequences</text>
+<text x="716" y="250" class="body">Summarize unitig lengths</text>
 <path d="M306 194h36" fill="none" stroke="#788395" stroke-width="3"/><path fill="#a8b2c2" d="M338 186h4v4h4v4h4v4h-4v4h-4v4h-4z"/>
 <path d="M642 194h36" fill="none" stroke="#788395" stroke-width="3"/><path fill="#a8b2c2" d="M674 186h4v4h4v4h4v4h-4v4h-4v4h-4z"/>
 <path d="M836 284v24H500" fill="none" stroke="#788395" stroke-width="3"/>
