@@ -2,7 +2,7 @@
 
 # BiTUGA
 
-**Scalable prevalence-based unitig association testing for binary traits.**
+**Scalable prevalence-based unitig association testing for binary traits**
 
 Find genomic sequences associated with a binary trait, starting from short-read
 FASTQs and a sample table. BiTUGA selects k-mers by their prevalence across two
